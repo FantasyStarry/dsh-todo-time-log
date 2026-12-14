@@ -1,6 +1,6 @@
 {
   "name": "dsh-todo-time-log",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "DeepSeek Harness 待办插件：自动记录每条待办的创建与完成时间，五视图（表格 / 看板 / 甘特图 / 日历 / 回顾）呈现真实耗时，另有搁置与预计用时（Todo time log for DeepSeek Harness）",
   "keywords": [
     "dsh",
@@ -45,6 +45,8 @@
     "lib/store.js",
     "lib/transfer.js",
     "lib/settings.js",
+    "lib/extract.js",
+    "lib/usage.js",
     "lib/time.js",
     "lib/client.js",
     "cordis.patch.yml",
@@ -54,10 +56,10 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.0-rc.2 <0.2.3-0"
+    "dsh": ">=0.2.0-rc.2 <0.4.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.2.3-0"
+    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.4.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh": {
@@ -66,11 +68,11 @@
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",
-    "check": "node --check lib/time.js && node --check lib/parse.js && node --check lib/files.js && node --check lib/store.js && node --check lib/transfer.js && node --check lib/settings.js && node --check lib/index.js && node --check lib/client.js",
+    "check": "node --check lib/time.js && node --check lib/parse.js && node --check lib/files.js && node --check lib/store.js && node --check lib/transfer.js && node --check lib/settings.js && node --check lib/extract.js && node --check lib/usage.js && node --check lib/index.js && node --check lib/client.js",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test test/parse.test.mjs test/smoke.test.mjs test/http.test.mjs test/http-settings.test.mjs test/settings.test.mjs test/transfer.test.mjs test/store-import.test.mjs test/http-transfer.test.mjs test/ui/panel.test.mjs test/ui/quick.test.mjs test/store-concurrency.test.mjs",
-    "test:coverage": "node --test --experimental-test-coverage test/parse.test.mjs test/smoke.test.mjs test/http.test.mjs test/http-settings.test.mjs test/settings.test.mjs test/transfer.test.mjs test/store-import.test.mjs test/http-transfer.test.mjs test/ui/panel.test.mjs test/ui/quick.test.mjs test/store-concurrency.test.mjs",
+    "test": "node --test test/parse.test.mjs test/smoke.test.mjs test/http.test.mjs test/http-settings.test.mjs test/settings.test.mjs test/transfer.test.mjs test/store-import.test.mjs test/http-transfer.test.mjs test/extract.test.mjs test/store-extract.test.mjs test/http-extract.test.mjs test/host-extract.test.mjs test/usage.test.mjs test/ui/panel.test.mjs test/ui/quick.test.mjs test/store-concurrency.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/parse.test.mjs test/smoke.test.mjs test/http.test.mjs test/http-settings.test.mjs test/settings.test.mjs test/transfer.test.mjs test/store-import.test.mjs test/http-transfer.test.mjs test/extract.test.mjs test/store-extract.test.mjs test/http-extract.test.mjs test/host-extract.test.mjs test/usage.test.mjs test/ui/panel.test.mjs test/ui/quick.test.mjs test/store-concurrency.test.mjs",
     "audit": "node test/client-audit.mjs",
     "verify": "npm run check && npm run lint && npm run typecheck && npm run build && npm test && npm run audit",
     "prepublishOnly": "npm run verify"

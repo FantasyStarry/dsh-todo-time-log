@@ -39,11 +39,12 @@ dsh-todo-time-log/
 │   ├── files.js            # ★ 工作区文件索引（ctx.fs 只读遍历 + 缓存，供 @ 补全）
 │   ├── transfer.js         # ★ 导入 / 导出格式：JSON 信封 + CSV 读写（纯函数）
 │   ├── settings.js         # ★ Client 偏好：`<dataFile>.settings.json`（信封 v1 + 原子写 + 读改写整体入队）
+│   ├── extract.js          # ★ 对话提取纯函数：提示词 / 响应解析 / 去重 / 上限 / 熔断（无 ctx）
 │   └── client.js           # 构建产物（勿手改；由 src/client/ 打包生成，仍是单文件模块表）
 ├── test/
 │   ├── parse.test.mjs      # 自然语言解析 / 文件路径 / 分类派生（79 用例，node:test）
 │   ├── smoke.test.mjs      # 数据层 / 时间 / 修复 / 分类 / 文件 / 迁移 / 持久化（174 用例）
-│   ├── http.test.mjs       # 真实 HTTP 路由端到端（77 用例，含宿主认证 401/403）
+│   ├── http.test.mjs       # 真实 HTTP 路由端到端（109 用例，含宿主认证 401/403 与 0.2.3 载体准入）
 │   ├── settings.test.mjs   # Client 偏好存储：路径 / 归一化 / 信封落盘 / 损坏回落 / 并发 last-write-wins（15 用例）
 │   ├── http-settings.test.mjs # /settings 与 /settings/update 端到端：默认值 / 400 / 501（9 用例）
 │   ├── transfer.test.mjs   # 导出 / 导入格式：JSON v1–v6、CSV 转义、别名、非法行
@@ -215,12 +216,20 @@ export function apply(ctx, config = {}) {
   mountOn(ctx, ['webServer'], (scope) => {        // 路由：供 UI 调用
     scope.effect(() => scope.webServer.register({
       kind: 'prefix', path: ROUTE_PREFIX,
+      // 0.2.3 起由载体按路由裁决准入，并把已准入的 Peer 作为第三个参数传入；
+      // 声明 required 后，未认证请求在到达 handler 前就被宿主拒绝。
+      auth: 'required',
       handler: createHttpHandler(store, {
-        // 宿主认证：connection 缺失或抛错一律拒绝，不退回到 Host/Origin 自检
+        // 仅对 0.2.0–0.2.2 这种「没有按路由准入」的载体生效：
+        // connection 缺失或抛错一律拒绝，不退回到 Host/Origin 自检。
         authorize: (req) => {
           const connection = ctx.get('connection');
           if (!connection) return 403;
-          return connection.requestRejection(req) ?? undefined;
+          if (typeof connection.requestRejection === 'function') {
+            return connection.requestRejection(req) ?? undefined;
+          }
+          const admission = connection.admit({ headers: req.headers, method: req.method, url, socket });
+          return typeof admission?.rejection === 'number' ? admission.rejection : undefined;
         },
       }),
     }));
@@ -509,9 +518,11 @@ UI 侧：**分类是可选的选择器，不用手打**——
 {
   "version": 1,
   "updatedAt": "2026-11-10T04:00:00.000Z",
-  "settings": { "quickEntry": true }
+  "settings": { "quickEntry": true, "extractAuto": false, "extractModel": "" }
 }
 ```
+
+`extractModel` 为 `""` 表示**跟随宿主当前默认模型**（`agentDefaultModel.currentSelection()`），面板必须把解析结果展示出来；见 [十八期契约](./design/round18-chat-extract.md)。
 
 写入是「临时文件 + rename」（Windows 下 rename 被占用时回退为覆盖写）；**整段「读 → 合并 → 写」作为一个事务入队**（在调用时就同步排到同一条 Promise 链上，而不是 await 之后才排），所以并发多次切换按调用顺序落盘、最后一次调用生效（last-write-wins）；单次写失败只折成 `SETTINGS_WRITE_FAILED` 返回值，链不会保持 rejected、后续切换照常执行。文件不存在 = 默认值（`quickEntry: true`）；损坏 / 不可读时按默认值工作并记一条 warn，下一次写入直接覆盖它。`normalizeSettings()` 同时接受扁平 `{quickEntry}` 与信封两种形态（前向兼容），未知键丢弃。
 
@@ -525,7 +536,9 @@ UI 侧：**分类是可选的选择器，不用手打**——
 | 路由 | 作用 | 返回 / 错误 |
 | --- | --- | --- |
 | `POST /settings` | 读偏好 | `{ok:true, value:{quickEntry:boolean}}`；没有设置存储时 501 `SETTINGS_UNAVAILABLE`（其余方法回落 405） |
-| `POST /settings/update` | 写偏好（body `{quickEntry:boolean}`） | `{ok:true, value:{quickEntry}}`；非对象 / 非布尔 400 `SETTINGS_INVALID`（整单拒绝，不改磁盘）；落盘失败 500 `SETTINGS_WRITE_FAILED`；无设置存储 501 `SETTINGS_UNAVAILABLE` |
+| `POST /settings/update` | 写偏好（body 可含 `quickEntry` / `extractAuto` / `extractModel`） | `{ok:true, value:{quickEntry,extractAuto,extractModel}}`；非对象 / 布尔键非布尔 / 模型键非字符串 400 `SETTINGS_INVALID`（整单拒绝，不改磁盘）；落盘失败 500 `SETTINGS_WRITE_FAILED`；无设置存储 501 `SETTINGS_UNAVAILABLE` |
+| `POST /extract/state` | 只读探测：现在能不能提取、会用哪个模型 | `{ok:true, value:{available,code,message,provider,model,source,setting,auto,preferencesAvailable}}`；未接线 501 `EXTRACT_UNAVAILABLE` |
+| `POST /extract` | 手动从一段会话提取一次（body `{sessionId}`） | `{ok:true, value:{provider,model,modelSource,created,createdCount,duplicates,rejected,truncated,transcriptTruncated,errors,summary}}`；缺会话 400 `SESSION_REQUIRED`；读不到 / 会话为空 / 模型回复不可解析 422；模型不可用 501 `MODEL_UNAVAILABLE`；未接线 501 `EXTRACT_UNAVAILABLE` |
 
 已知键类型不对时整单拒绝而不是静默丢弃 —— 静默丢弃会把开关卡在用户没选中的状态。未知键被忽略（前向兼容）。
 
@@ -534,3 +547,43 @@ UI 侧：**分类是可选的选择器，不用手打**——
 - 读失败（网络 / 501 / 坏响应）→ 按默认「开」挂载，面板设置卡里用 `role="alert"` 显示「读取设置失败，暂按默认（开）处理：…」；
 - 写失败 → **不乐观翻转**：开关保持原状态、胶囊保持原样，显示「保存失败，已保持原状态：…」，避免出现「开关显示关了但胶囊还在」的两套状态；
 - 偏好存在 Host 侧，所以同一实例的每个已认证浏览器读到同一个值（A 浏览器关掉，B 浏览器刷新后也不显示）。
+
+---
+
+## 对话提取（十八期）
+
+把账本往前推到对话起点：从一段会话里读出「做过什么」与「什么时候结束」，补成待办。契约见 [round18](./design/round18-chat-extract.md)。
+
+| 层 | 落点 | 职责 |
+| --- | --- | --- |
+| 纯函数 | `lib/extract.js` | 提示词、**按轮次折叠**（`groupTranscriptTurns`）、响应解析、逐条校验、`title+project` 去重、单次上限 10 条、`extractStreamUsage` 取用量、自动模式熔断；**不碰 ctx**，因此全部可单测 |
+| 数据 | `lib/store.js` 的 `#createTodo()` | `create()` 与 `createFromExtracted()` 共用同一条校验/写入路径，只有「时钟」不同 |
+| 账本 | `lib/usage.js` | 每次提取的 token 累加进 `<主名>.extract-usage.json`（信封 v1）；损坏/写失败都不阻塞提取 |
+| 接线 | `lib/index.js` 的 `resolveHostExtractModel()` / `resolveSessionProject()` / `readSessionTranscript()` / `planExtraction()` / `runExtraction()` | 模型解析顺序、**分类取会话自己的工作区**、会话读取、请求与写库、用量记账；手动路由与自动模式共用同一个 `runExtraction()` |
+| 偏好 | `lib/settings.js` | `extractAuto`（默认 `false`）、`extractModel`（默认 `""` = 跟随宿主默认） |
+| UI | `src/client/panel.js` + `quick.js` | 设置卡：开关 + **当前会用哪个模型**；对话里的「待办」卡片：手动提取一次 |
+
+**口径（决定了数字可不可信）**
+
+- 结束时间 = `completedAt`，**不是**截止日期（`docs/limitations.md` §13 不做截止日期，本期不破）；
+- `createdAt` = 该事项在对话里首次被提到的消息时刻；`completedAt` = 对话里明确结束的那条消息时刻；
+- 判定不了结束 → 建 pending 记录（`completedAt: null`）；判定不了开始 → **不提取**；
+- 用时仍是**跨度**（`completedAt - createdAt`），不是投入工时（沿用十七期口径）。
+
+**为什么「拒绝」而不是「修一下」**
+
+`createFromExtracted()` 遇到非法 `createdAt` / 非法 `completedAt` / 未来时间 / 完成早于创建，一律返回错误码（`CREATED_AT_INVALID` / `COMPLETED_AT_INVALID`）并**拒绝写入**。回退成「现在」会让甘特图与回顾里的用时变成一个看起来真实、实际是编造的数字 —— 那比多一条空记录糟得多。同理 `normalizeExtractedItem()` 不会把「说了已完成但时间解析不出来」降级成「未完成」，而是丢弃该条并计入 `rejected`。
+
+**成本与重复**
+
+- 手动模式：点一次 = 一次完整上下文请求，默认路径；
+- 自动模式：钩在 `session/event` 的 `turn/end`（仅 `reason.kind === 'completed'`），fire-and-forget，不阻塞该轮；开关默认为**关**；
+- 熔断：自动模式连续失败 `AUTO_FAILURE_LIMIT`（3）次后停止，避免每轮都烧一次请求；
+- 去重：与本次结果内部及**全库现有记录**按 `title + project`（忽略大小写与空白）比对，已有记录优先、先出现的优先；`store` 层**不做**语义去重（否则手工建的同名待办会被吞掉）；
+- 上限：单次最多 `MAX_EXTRACT_ITEMS`（10）条，超出截断并置 `truncated`，不静默丢弃；转写超出 `MAX_TRANSCRIPT_CHARS` 时保留**尾部**（最近的对话）并置 `transcriptTruncated`。
+
+**模型解析顺序**：`extractModel`（明确指定，`provider/model` 或裸模型名）> `agentDefaultModel.currentSelection()`（宿主当前默认）> 拿不到就拒绝（`MODEL_UNAVAILABLE`）。**绝不猜**：否则会出现「界面显示 A 模型、实际用 B 模型付费」。
+
+**分类**：`resolveSessionProject()` 取**该会话自己**的 `header.cwd` 末级目录名，模型不参与（提示词明确禁止输出 `project`）；拿不到 `cwd` 就是未分类。第一版让模型自选分类，结果产出了用户项目列表里根本不存在的「测试 / 文档 / 前端」。
+
+**用量**：`extractStreamUsage()` 取 usage chunk（provider 可能按尝试多次上报，取最后一次）；`lib/usage.js` 累加进 `<主名>.extract-usage.json`。未知记 `null` 而不是 0，失败运行也记账，账本故障不影响提取成功。设置卡显示「本次 · 累计」并可清零。

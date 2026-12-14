@@ -56,6 +56,9 @@ const TODO_B = {
 
 /** slot 运行时里要渲染的槽位：整个面板（设置卡在页头）+ 两个快速入口槽位。 */
 const RENDERED_SLOTS = ['main', 'conversation.composer.dock', 'conversation.input.overlay'];
+/** 这两个槽位的作用域是 `session`，宿主会把当前会话 id 作为 prop 传下来。 */
+const SESSION_SCOPED_SLOTS = ['conversation.composer.dock', 'conversation.input.overlay'];
+const SESSION_ID = 'session-under-test';
 
 let dom = null;
 let savedGlobals = {};
@@ -155,11 +158,29 @@ const failReply = (status, code, message) => ({
   payload: { ok: false, error: { code, message } },
 });
 
+/** `/settings` 的完整返回体：新增偏好键必须一起出现，否则客户端会以为键丢了。 */
+function settingsBody(world) {
+  return {
+    quickEntry: world.quickEntry,
+    extractAuto: world.extractAuto,
+    extractModel: world.extractModel,
+  };
+}
+
 /** 可变数据源：/list 只返回未完成项；/settings 读写同一份偏好。 */
 function createWorld() {
   const world = {
     todos: [{ ...TODO_A }, { ...TODO_B }],
     quickEntry: true,
+    // 十八期提取偏好：默认关 + 跟随宿主默认模型。
+    extractAuto: false,
+    extractModel: '',
+    extractAvailable: true,
+    extractProvider: 'deepseek',
+    extractDefaultModel: 'deepseek-v4',
+    extractMessage: '',
+    failExtract: false,
+    usageTotal: { runs: 0, inputTokens: 0, outputTokens: 0 },
     failList: false,
     failSettingsRead: false,
     failSettingsWrite: false,
@@ -169,12 +190,72 @@ function createWorld() {
   world.handler = (action, body) => {
     if (action === 'settings') {
       if (world.failSettingsRead) return failReply(500, 'INTERNAL', '设置读取失败');
-      return okReply({ quickEntry: world.quickEntry });
+      return okReply(settingsBody(world));
     }
     if (action === 'settings/update') {
       if (world.failSettingsWrite) return failReply(500, 'SETTINGS_WRITE_FAILED', '写入设置失败');
       if (typeof body.quickEntry === 'boolean') world.quickEntry = body.quickEntry;
-      return okReply({ quickEntry: world.quickEntry });
+      if (typeof body.extractAuto === 'boolean') world.extractAuto = body.extractAuto;
+      if (typeof body.extractModel === 'string') world.extractModel = body.extractModel;
+      return okReply(settingsBody(world));
+    }
+    // 十八期：只读能力探测。默认模型来自「宿主」，测试里由 world 决定。
+    if (action === 'extract/state') {
+      if (world.extractAvailable !== true) {
+        return okReply({
+          available: false,
+          code: 'MODEL_UNAVAILABLE',
+          message: world.extractMessage || '拿不到宿主当前默认模型',
+          provider: '',
+          model: '',
+          source: '',
+          setting: world.extractModel,
+          auto: world.extractAuto,
+          preferencesAvailable: true,
+          usageTotal: world.usageTotal,
+        });
+      }
+      return okReply({
+        available: true,
+        code: '',
+        message: '',
+        provider: world.extractProvider,
+        model: world.extractDefaultModel,
+        source: world.extractModel === '' ? 'default' : 'setting',
+        setting: world.extractModel,
+        auto: world.extractAuto,
+        preferencesAvailable: true,
+        usageTotal: world.usageTotal,
+      });
+    }
+    if (action === 'extract/usage/reset') {
+      world.usageTotal = { runs: 0, inputTokens: 0, outputTokens: 0 };
+      return okReply({ usageTotal: world.usageTotal });
+    }
+    if (action === 'extract') {
+      if (world.failExtract) return failReply(422, 'EXTRACT_RESPONSE_INVALID', '提取失败：模型没有返回可解析的 JSON');
+      // 与生产一致：跑一次就记账，并把本次与累计一起回传。
+      world.usageTotal = {
+        runs: world.usageTotal.runs + 1,
+        inputTokens: world.usageTotal.inputTokens + 1200,
+        outputTokens: world.usageTotal.outputTokens + 80,
+      };
+      return okReply({
+        provider: world.extractProvider,
+        model: world.extractDefaultModel,
+        modelSource: 'default',
+        project: 'dsh-todo-time-log',
+        created: [],
+        createdCount: 0,
+        duplicates: 0,
+        rejected: 0,
+        truncated: false,
+        transcriptTruncated: false,
+        errors: [],
+        usage: { inputTokens: 1200, outputTokens: 80 },
+        usageTotal: world.usageTotal,
+        summary: '提取到 2 条；本次消耗 输入 1200 / 输出 80（共 1280）',
+      });
     }
     if (action === 'list') {
       if (world.failList) return failReply(500, 'INTERNAL', '数据文件读取失败');
@@ -364,7 +445,9 @@ function SlotHost(props) {
       const name = entry.definition && entry.definition.name;
       if (!RENDERED_SLOTS.includes(name)) return null;
       const identity = entry.definition.id || entry.definition.key || String(index);
-      return React.createElement(entry.component, { key: `${name}:${identity}` });
+      // 会话作用域的槽位拿得到 sessionId（面板是 root 作用域，拿不到）。
+      const sessionProps = SESSION_SCOPED_SLOTS.includes(name) ? { sessionId: SESSION_ID } : {};
+      return React.createElement(entry.component, { key: `${name}:${identity}`, ...sessionProps });
     })
   );
 }
@@ -400,7 +483,15 @@ async function mountApp(world) {
     panel: () => container.querySelector('.ttl-quick-panel'),
     settingsTrigger: () => container.querySelector('.ttl-settings-trigger'),
     settingsCard: () => container.querySelector('#ttl-settings-panel'),
+    // 十八期：设置卡里有两个开关，第一个是快速入口，第二个是自动提取。
     settingsSwitch: () => container.querySelector('.ttl-pref-switch'),
+    switches: () => container.querySelectorAll('.ttl-pref-switch'),
+    extractSwitch: () => container.querySelectorAll('.ttl-pref-switch')[1] || null,
+    extractModelValue: () => container.querySelector('.ttl-extract-model-value'),
+    extractAction: () => container.querySelector('.ttl-quick-extract-action'),
+    extractUsage: () => container.querySelector('.ttl-extract-usage-value'),
+    extractUsageReset: () => container.querySelector('.ttl-extract-usage-reset'),
+    extractNote: () => container.querySelector('.ttl-quick-extract-note'),
     async click(element) {
       assert.ok(element, '【harness】待点击的元素不存在');
       await act(async () => {
@@ -697,3 +788,152 @@ test('l. 写入偏好失败：开关不翻转、胶囊保留，并在设置卡�
     assert.ok(textOf(alert).includes('保存失败'));
   });
 });
+//#region 十八期：对话提取
+test('m. 设置卡里的提取开关：默认关；打开写 /settings/update{extractAuto:true}', async () => {
+  const world = createWorld();
+  await withApp(world, async ({ settingsTrigger, extractSwitch, click }) => {
+    await click(settingsTrigger());
+    const switchEl = extractSwitch();
+    assert.ok(switchEl, '设置卡里应有第二个开关（自动提取）');
+    assert.equal(switchEl.getAttribute('aria-checked'), 'false', '自动提取默认关');
+    assert.equal(switchEl.disabled, false, '能力可用时开关应可点');
+    await click(switchEl);
+    assert.equal(world.extractAuto, true);
+    assert.equal(extractSwitch().getAttribute('aria-checked'), 'true', '开关应翻转');
+  });
+});
+
+test('n. 提取开关写入失败：不乐观翻转', async () => {
+  const world = createWorld();
+  world.failSettingsWrite = true;
+  await withApp(world, async ({ settingsTrigger, extractSwitch, settingsCard, click }) => {
+    await click(settingsTrigger());
+    await click(extractSwitch());
+    assert.equal(extractSwitch().getAttribute('aria-checked'), 'false', '写入失败时保持原值');
+    const alerts = settingsCard().querySelectorAll('.ttl-pref-error[role="alert"]');
+    assert.ok(alerts.length > 0, '应显示保存失败原因');
+    assert.ok(textOf(alerts[alerts.length - 1]).includes('保存失败'));
+  });
+});
+
+test('o. 模型行显示宿主当前默认模型（跟随默认时）', async () => {
+  const world = createWorld();
+  world.extractProvider = 'deepseek';
+  world.extractDefaultModel = 'deepseek-v4';
+  await withApp(world, async ({ settingsTrigger, extractModelValue, click }) => {
+    await click(settingsTrigger());
+    const value = extractModelValue();
+    assert.ok(value, '设置卡里必须显示会用哪个模型');
+    assert.ok(textOf(value).includes('deepseek/deepseek-v4'), `应显示 provider/model，实际：${textOf(value)}`);
+    assert.ok(textOf(value).includes('当前默认模型'), '未指定时应标注「当前默认模型」');
+    assert.equal(value.getAttribute('data-tone'), 'active');
+  });
+});
+
+test('p. 模型行显示已指定模型（settings 里选了具体模型）', async () => {
+  const world = createWorld();
+  world.extractModel = 'openai/gpt-4o';
+  world.extractProvider = 'openai';
+  world.extractDefaultModel = 'gpt-4o';
+  await withApp(world, async ({ settingsTrigger, extractModelValue, click }) => {
+    await click(settingsTrigger());
+    const value = extractModelValue();
+    assert.ok(textOf(value).includes('openai/gpt-4o'));
+    assert.ok(textOf(value).includes('已指定模型'), '指定后应标注「已指定模型」');
+  });
+});
+
+test('q. 拿不到默认模型：显示原因、开关禁用', async () => {
+  const world = createWorld();
+  world.extractAvailable = false;
+  world.extractMessage = '拿不到宿主当前默认模型';
+  await withApp(world, async ({ settingsTrigger, extractModelValue, extractSwitch, settingsCard, click }) => {
+    await click(settingsTrigger());
+    const value = extractModelValue();
+    assert.equal(value.getAttribute('data-tone'), 'error');
+    assert.ok(textOf(value).includes('拿不到宿主当前默认模型'));
+    assert.equal(extractSwitch().disabled, true, '能力不可用时开关应禁用');
+    assert.ok(
+      textOf(settingsCard()).includes('当前环境没有接线对话提取'),
+      '应说明开关为何不生效'
+    );
+  });
+});
+
+test('r. 会话卡片底部「立即提取一次」：发 /extract 带当前 sessionId 并显示摘要', async () => {
+  const world = createWorld();
+  await withApp(world, async ({ trigger, extractAction, extractNote, click, calls }) => {
+    await click(trigger());
+    const action = extractAction();
+    assert.ok(action, '清单卡片底部应有手动提取按钮');
+    assert.ok(textOf(action).includes('立即从本会话提取一次'));
+    await click(action);
+    assert.ok(
+      calls.some((call) => call.action === 'extract' && call.body.sessionId === SESSION_ID),
+      '应把当前会话 id 发出去'
+    );
+    assert.ok(extractNote() !== null, '成功后应显示结果摘要');
+    assert.ok(textOf(extractNote()).includes('提取到 2 条'));
+    assert.equal(extractNote().getAttribute('data-kind'), 'success');
+  });
+});
+
+test('s. 手动提取失败：显示错误，不显示成功摘要', async () => {
+  const world = createWorld();
+  world.failExtract = true;
+  await withApp(world, async ({ trigger, extractAction, extractNote, click }) => {
+    await click(trigger());
+    await click(extractAction());
+    assert.ok(extractNote() !== null, '失败时也应给出反馈');
+    assert.equal(extractNote().getAttribute('data-kind'), 'error');
+    assert.ok(textOf(extractNote()).includes('提取失败'));
+  });
+});
+//#endregion
+
+//#region 二十期：用量展示
+test('t. 设置卡显示累计消耗；从没跑过时是「还没有提取记录」', async () => {
+  const world = createWorld();
+  await withApp(world, async ({ settingsTrigger, extractUsage, click }) => {
+    await click(settingsTrigger());
+    assert.ok(extractUsage(), '设置卡里应有「消耗」一行');
+    assert.ok(textOf(extractUsage()).includes('还没有提取记录'), `实际：${textOf(extractUsage())}`);
+  });
+});
+
+test('u. 跑过一次后显示本次与累计', async () => {
+  const world = createWorld();
+  await withApp(world, async ({ trigger, extractAction, settingsTrigger, extractUsage, click }) => {
+    await click(trigger());
+    await click(extractAction());
+    await click(trigger());
+    await click(settingsTrigger());
+    const text = textOf(extractUsage());
+    assert.ok(text.includes('输入 1200'), `应显示本次输入，实际：${text}`);
+    assert.ok(text.includes('输出 80'), `应显示本次输出，实际：${text}`);
+    assert.ok(text.includes('累计 1 次'), `应显示累计次数，实际：${text}`);
+    assert.ok(text.includes('共 1280'), `应显示合计，实际：${text}`);
+  });
+});
+
+test('v. 清零累计：写 /extract/usage/reset 并回到「还没有提取记录」', async () => {
+  const world = createWorld();
+  world.usageTotal = { runs: 3, inputTokens: 5000, outputTokens: 300 };
+  await withApp(world, async ({ settingsTrigger, extractUsage, extractUsageReset, click, calls }) => {
+    await click(settingsTrigger());
+    assert.ok(textOf(extractUsage()).includes('累计 3 次'));
+    assert.ok(extractUsageReset(), '有累计值时应出现清零按钮');
+    await click(extractUsageReset());
+    assert.ok(
+      calls.some((call) => call.action === 'extract/usage/reset'),
+      '应调用清零路由'
+    );
+    await click(settingsTrigger());
+    await click(settingsTrigger());
+    assert.ok(
+      textOf(extractUsage()).includes('还没有提取记录'),
+      `清零后应回到空态，实际：${textOf(extractUsage())}`
+    );
+  });
+});
+//#endregion

@@ -157,6 +157,27 @@ check(
   'preference uses host settings routes',
   /['"]\/settings['"]/.test(src) && /['"]\/settings\/update['"]/.test(src)
 );
+// 十八期：对话提取。三件事必须同时成立 —— 设置卡里有开关与模型展示、
+// 卡片里有需要会话的手动入口、并且模型展示走的是只读探测路由（不是猜的）。
+check('extract block styled', /\.ttl-extract-block\s*\{/.test(src));
+check('extract model value styled', /\.ttl-extract-model-value\s*\{/.test(src));
+check('extract manual action styled', /\.ttl-quick-extract-action\s*\{/.test(src));
+check(
+  'extract uses the host probe and route',
+  /['"]\/extract\/state['"]/.test(src) && /['"]\/extract['"]/.test(src)
+);
+check(
+  'extract model is displayed to the user',
+  /['"]extract\.modelCurrent['"]/.test(src) && /['"]extract\.modelPinned['"]/.test(src)
+);
+check('extract switch is a real switch', /['"]extract\.autoTitle['"]/.test(src));
+// 二十期：用量必须展示给用户 —— 这是「花了多少 token」这个诉求的直接落点。
+check('extract usage row styled', /\.ttl-extract-usage-value\s*\{/.test(src));
+check('extract usage reset wired', /['"]\/extract\/usage\/reset['"]/.test(src));
+check(
+  'extract usage text distinguishes unknown from zero',
+  /['"]extract\.usageUnknown['"]/.test(src) && /['"]extract\.usageNone['"]/.test(src)
+);
 
 console.log(`\ni18n keys per language: ${zhKeys.length}; alias tokens: ${tokens.length}; class names: ${classNames.length}`);
 if (failures.length > 0) {

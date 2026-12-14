@@ -19,6 +19,9 @@
     "lib/files.js",
     "lib/store.js",
     "lib/transfer.js",
+    "lib/settings.js",
+    "lib/extract.js",
+    "lib/usage.js",
     "lib/index.js"
   ]
 }

@@ -1403,6 +1403,88 @@ export const CSS_TEXT = `.ttl-root {
 }
 .ttl-pref-switch[data-checked='true'] .ttl-pref-knob { transform: translateX(16px); }
 
+/* 十八期：对话提取块（设置卡第二段）。与快速入口共用行样式，只补自己的排版。 */
+.ttl-extract-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+}
+.ttl-extract-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 4px;
+}
+.ttl-extract-title {
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.ttl-extract-desc {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.ttl-extract-model {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0 0;
+}
+.ttl-extract-model-label {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.ttl-extract-model-value {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ttl-extract-model-value[data-tone='muted'] { color: var(--dsw-alias-label-tertiary); }
+.ttl-extract-model-value[data-tone='active'] { color: var(--dsw-alias-state-business-primary); font-weight: 500; }
+.ttl-extract-model-value[data-tone='error'] { color: var(--dsw-alias-state-error-primary); }
+.ttl-extract-actions { padding-top: 6px; }
+.ttl-extract-usage {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0 4px;
+}
+.ttl-extract-usage-label {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.ttl-extract-usage-value {
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ttl-extract-usage-reset {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-state-business-primary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ttl-extract-usage-reset:hover { text-decoration: underline; }
+.ttl-extract-note {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
 .ttl-chat {
   margin-bottom: 16px;
   border: 0.5px solid var(--dsw-alias-border-l2);
@@ -2718,6 +2800,45 @@ export const QUICK_CSS_TEXT = `.ttl-quick-trigger {
   font-size: 11px;
   white-space: nowrap;
 }
+
+/* 十八期：卡片底部的「从本会话提取一次」。放在这里而不是设置卡里，
+   因为只有会话作用域拿得到 sessionId。 */
+.ttl-quick-extract {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: none;
+  padding: 0 12px 8px;
+}
+.ttl-quick-extract-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 150ms var(--ttl-ease-out);
+}
+.ttl-quick-extract-action:hover { background: var(--dsw-alias-bg-layer-3); }
+.ttl-quick-extract-action:disabled { opacity: 0.5; cursor: default; }
+.ttl-quick-extract-action:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+.ttl-quick-extract-note {
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.ttl-quick-extract-note[data-kind='success'] { color: var(--dsw-alias-state-business-primary); }
+.ttl-quick-extract-note[data-kind='error'] { color: var(--dsw-alias-state-error-primary); }
 
 .ttl-quick-notice {
   position: absolute;

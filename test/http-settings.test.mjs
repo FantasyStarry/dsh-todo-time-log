@@ -34,6 +34,14 @@ test.after(async () => {
   await fsp.rm(dir, { recursive: true, force: true });
 });
 
+/**
+ * The full preference shape, spelled out once. Every route assertion checks the
+ * WHOLE object, so adding a preference key cannot silently reset another one.
+ */
+function prefs(patch = {}) {
+  return { quickEntry: true, extractAuto: false, extractModel: '', ...patch };
+}
+
 async function post(base, action, body) {
   const response = await fetch(`${base}${ROUTE_PREFIX}/${action}`, {
     method: 'POST',
@@ -56,17 +64,17 @@ test('POST /settings 默认值：没有偏好文件时快捷入口默认开', as
   const read = await post(origin, 'settings', {});
   assert.equal(read.status, 200);
   assert.equal(read.body.ok, true);
-  assert.deepEqual(read.body.value, { quickEntry: true });
+  assert.deepEqual(read.body.value, prefs());
 });
 
 test('POST /settings/update 写入 false 并落盘到 todos.settings.json', async () => {
   const updated = await post(origin, 'settings/update', { quickEntry: false });
   assert.equal(updated.status, 200);
-  assert.deepEqual(updated.body.value, { quickEntry: false });
+  assert.deepEqual(updated.body.value, prefs({ quickEntry: false }));
   const envelope = JSON.parse(await fsp.readFile(settingsFile, 'utf8'));
-  assert.deepEqual(envelope.settings, { quickEntry: false });
+  assert.deepEqual(envelope.settings, prefs({ quickEntry: false }));
   const read = await post(origin, 'settings', {});
-  assert.deepEqual(read.body.value, { quickEntry: false });
+  assert.deepEqual(read.body.value, prefs({ quickEntry: false }));
 });
 
 test('POST /settings/update 非法类型 → 400 SETTINGS_INVALID 且不改动磁盘', async () => {
@@ -80,13 +88,13 @@ test('POST /settings/update 非法类型 → 400 SETTINGS_INVALID 且不改动�
 test('POST /settings/update 重新打开写回 true', async () => {
   const updated = await post(origin, 'settings/update', { quickEntry: true });
   assert.equal(updated.status, 200);
-  assert.deepEqual(updated.body.value, { quickEntry: true });
+  assert.deepEqual(updated.body.value, prefs());
 });
 
 test('未知设置键被忽略、已知键照常写入', async () => {
   const updated = await post(origin, 'settings/update', { quickEntry: false, theme: 'dark' });
   assert.equal(updated.status, 200);
-  assert.deepEqual(updated.body.value, { quickEntry: false });
+  assert.deepEqual(updated.body.value, prefs({ quickEntry: false }));
   await post(origin, 'settings/update', { quickEntry: true });
 });
 

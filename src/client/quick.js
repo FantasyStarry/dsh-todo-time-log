@@ -265,6 +265,27 @@ function createQuickStore(ctx) {
     }
   };
 
+  /**
+   * 十八期：手动从当前会话提取一次。
+   *
+   * 只在会话作用域调用（`sessionId` 来自槽位 props）：面板是 root 作用域，
+   * 拿不到当前会话，所以入口只能在这里。结果不在这里解释成文案，交由调用方显示。
+   *
+   * @param {string} sessionId
+   * @returns {Promise<{ ok: boolean, summary?: string, error?: string }>}
+   */
+  const extractOnce = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') {
+      return Promise.resolve({ ok: false, error: t('extract.needSession') });
+    }
+    return request('/extract', { sessionId })
+      .then((value) => {
+        const summary = value && typeof value.summary === 'string' ? value.summary : '';
+        return { ok: true, summary };
+      })
+      .catch((error) => ({ ok: false, error: messageOf(error) }));
+  };
+
   return {
     getSnapshot,
     subscribe,
@@ -272,6 +293,7 @@ function createQuickStore(ctx) {
     complete,
     uncomplete,
     add,
+    extractOnce,
     open,
     close,
     toggle,
@@ -331,6 +353,28 @@ function QuickCheck(props) {
 }
 
 /** 行内分类点 + 名称（不依赖面板的 badge 样式，避免两套 CSS 互相影响）。 */
+/** 十八期：对话提取的图标（向下箭头进入托盘，表达「结算进账本」）。 */
+function ExtractIcon() {
+  return h(
+    'svg',
+    {
+      width: 14,
+      height: 14,
+      viewBox: '0 0 16 16',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.4,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': 'true',
+      focusable: 'false',
+      className: 'ttl-quick-icon',
+    },
+    h('path', { d: 'M8 2v8m0 0l3-3m-3 3L5 10' }),
+    h('path', { d: 'M3 13h10' })
+  );
+}
+
 function QuickProject(props) {
   const project = props && typeof props.project === 'string' ? props.project : '';
   if (project === '') return null;
@@ -545,11 +589,16 @@ export function createQuickEntry(ctx) {
   }
 
   /** 展开的清单卡片：只在打开时挂载，关闭即时卸载（不做退出动画）。 */
-  function QuickOverlay() {
+  function QuickOverlay(props) {
     const state = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
     const [draft, setDraft] = React.useState('');
     const [now, setNow] = React.useState(() => Date.now());
     const inputRef = React.useRef(null);
+    // 十八期：本槽位是会话作用域，因此拿得到当前会话 id —— 手动提取一次只能挂在这里，
+    // 面板（root 作用域）只负责开关与模型展示。
+    const sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : '';
+    const [extractBusy, setExtractBusy] = React.useState(false);
+    const [extractNote, setExtractNote] = React.useState(null);
     const open = state.open;
 
     React.useEffect(() => {
@@ -665,6 +714,58 @@ export function createQuickEntry(ctx) {
           ),
           h('span', { className: 'ttl-quick-hint' }, t('quick.hint'))
         ),
+        // 十八期：手动提取一次。放在这里而不是设置卡里，因为只有会话作用域
+        // 拿得到当前 sessionId；不离开对话就能把这一段对话结算进账本。
+        sessionId === ''
+          ? null
+          : h(
+              'div',
+              { className: 'ttl-quick-extract' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ttl-quick-extract-action',
+                  disabled: extractBusy || state.adding,
+                  onClick: () => {
+                    if (extractBusy) return;
+                    setExtractBusy(true);
+                    setExtractNote(null);
+                    void store
+                      .extractOnce(sessionId)
+                      .then((result) => {
+                        setExtractBusy(false);
+                        if (result.ok === true) {
+                          setExtractNote({ kind: 'success', text: t('extract.done', { summary: result.summary }) });
+                          // 提取可能新增已完成 / 未完成条目，计数要跟上。
+                          return store.load({ quiet: true }).then(() => undefined);
+                        }
+                        setExtractNote({
+                          kind: 'error',
+                          text: t('extract.failed', { message: result.error || '' }),
+                        });
+                        return undefined;
+                      })
+                      .catch(() => {
+                        setExtractBusy(false);
+                      });
+                  },
+                },
+                h(ExtractIcon),
+                extractBusy ? t('extract.nowBusy') : t('extract.now')
+              ),
+              extractNote === null
+                ? null
+                : h(
+                    'div',
+                    {
+                      className: 'ttl-quick-extract-note',
+                      'data-kind': extractNote.kind,
+                      role: extractNote.kind === 'error' ? 'alert' : 'status',
+                    },
+                    extractNote.text
+                  )
+            ),
         h(QuickNotice, { notice: state.notice, onDismiss: () => store.dismissNotice() })
       )
     );

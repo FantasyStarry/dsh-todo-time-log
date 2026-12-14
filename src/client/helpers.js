@@ -720,6 +720,53 @@ export function dateKeyOf(ms) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+/**
+ * 把一份用量渲染成「输入 X / 输出 Y（共 Z）」。
+ *
+ * `null` 表示未知（模型没上报 / 没有用量存储），**不能显示成 0**：
+ * 把未知说成零消耗会让人误以为这个功能免费。
+ *
+ * @param {{ inputTokens?: number, outputTokens?: number } | null | undefined} usage
+ * @returns {string} 未知时返回 ''
+ */
+export function formatTokenUsage(usage) {
+  if (usage === null || usage === undefined || typeof usage !== 'object') return '';
+  const count = (value) => {
+    const number = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(number) && number >= 0 ? Math.floor(number) : 0;
+  };
+  const input = count(usage.inputTokens);
+  const output = count(usage.outputTokens);
+  return `输入 ${input} / 输出 ${output}（共 ${input + output}）`;
+}
+
+/**
+ * 设置卡里那一行「消耗」的完整文案：本次 + 累计。
+ *
+ * 三种状态必须区分开：从没跑过 / 跑过但模型没上报 / 有数字。
+ *
+ * @param {{ usageTotal?: object | null, lastUsage?: object | null } | null} state
+ * @returns {string}
+ */
+export function extractUsageText(state) {
+  if (state === null || state === undefined || typeof state !== 'object') return t('extract.usageNone');
+  const total = state.usageTotal === null || state.usageTotal === undefined ? null : state.usageTotal;
+  const last = state.lastUsage === null || state.lastUsage === undefined ? null : state.lastUsage;
+  const parts = [];
+  if (last !== null) {
+    const rendered = formatTokenUsage(last);
+    parts.push(rendered === '' ? t('extract.usageUnknown') : t('extract.usageLast', { usage: rendered }));
+  }
+  if (total !== null && Number(total.runs) > 0) {
+    const rendered = formatTokenUsage(total);
+    if (rendered !== '') {
+      parts.push(t('extract.usageTotal', { runs: Math.floor(Number(total.runs)), usage: rendered }));
+    }
+  }
+  if (parts.length === 0) return t('extract.usageNone');
+  return parts.join(' · ');
+}
+
 /** 某月 42 个日历格（周一起始，含前后月补格）。 */
 export function buildCalendarCells(year, month) {
   const first = new Date(year, month, 1);

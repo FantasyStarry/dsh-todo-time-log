@@ -1,6 +1,6 @@
 /** 面板主体 TodoPanel + 错误边界 + main 槽组件工厂。 */
 import { createDetailContent } from './detail.js';
-import { MAX_ESTIMATE_MINUTES, TIME_FORMAT, dateKeyOf, extractNotices, fileCacheKey, findAtToken, findHashToken, formatClock, formatEstimate, formatFileReference, formatProjectTag, hasTagMarkup, isRecord, messageOf, normalizeChatErrors, normalizeChatSkipped, normalizeEstimate, normalizeFileSuggestions, normalizeFiles, normalizePriority, normalizeProject, normalizeProjectInput, normalizeProjectSuggestions, normalizeProjects, normalizeSearch, normalizeStats, normalizeTitleInput, normalizeTodo, normalizeTodos, normalizeType, normalizeWorkspaces, notifyText, parseEstimateInput, projectCacheKey, projectLabel, pruneIdMap, request, todoMatchesSearch, toCount } from './helpers.js';
+import { MAX_ESTIMATE_MINUTES, TIME_FORMAT, dateKeyOf, extractNotices, fileCacheKey, findAtToken, findHashToken, formatClock, formatEstimate, formatFileReference, formatProjectTag, hasTagMarkup, isRecord, messageOf, normalizeChatErrors, normalizeChatSkipped, normalizeEstimate, normalizeFileSuggestions, normalizeFiles, normalizePriority, normalizeProject, normalizeProjectInput, normalizeProjectSuggestions, normalizeProjects, normalizeSearch, normalizeStats, normalizeTitleInput, normalizeTodo, normalizeTodos, normalizeType, normalizeWorkspaces, notifyText, parseEstimateInput, projectCacheKey, projectLabel, pruneIdMap, request, todoMatchesSearch, toCount, extractUsageText } from './helpers.js';
 import { t } from './i18n.js';
 import { React, h } from './runtime.js';
 import { BOARD_DENSITIES, BOARD_GROUPS, CALENDAR_BASES, ESTIMATE_CUSTOM, ESTIMATE_PRESETS, FILTERS, GANTT_RANGES, INSIGHTS_SCOPES, PRIORITIES, PROJECT_FILTER_ALL, StyleSheet, TYPES, TYPE_FILTER_ALL, VIEWS, queryForView } from './styles.js';
@@ -65,7 +65,7 @@ function TodoPanel() {
   const [editEstimate, setEditEstimate] = React.useState({ value: null, custom: false, text: '', invalid: false });
   const [insightsScope, setInsightsScope] = React.useState('week');
   const [chatOpen, setChatOpen] = React.useState(false);
-  // 十五期：页头「设置」入口展开的偏好卡（目前只有快速入口开关）。
+  // 十五期：页头「设置」入口展开的偏好卡（快速入口 + 十八期对话提取）。
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const quickPreference = getQuickEntryPreference();
   const quickPref = React.useSyncExternalStore(
@@ -73,6 +73,17 @@ function TodoPanel() {
     quickPreference === null ? EMPTY_SNAPSHOT : quickPreference.getSnapshot,
     quickPreference === null ? EMPTY_SNAPSHOT : quickPreference.getSnapshot
   );
+  // 提取能力探测（哪条模型、能不能用）是独立快照：模型可能被宿主改过，
+  // 所以每次打开设置卡都重新问一次，而不是复用首屏结果。
+  const extractState = React.useSyncExternalStore(
+    quickPreference === null ? EMPTY_SUBSCRIBE : quickPreference.subscribe,
+    quickPreference === null ? EMPTY_SNAPSHOT : quickPreference.getExtractState,
+    quickPreference === null ? EMPTY_SNAPSHOT : quickPreference.getExtractState
+  );
+  React.useEffect(() => {
+    if (!settingsOpen || quickPreference === null) return;
+    void quickPreference.loadExtractState();
+  }, [settingsOpen, quickPreference]);
   const [chatInput, setChatInput] = React.useState('');
   const [chatBusy, setChatBusy] = React.useState(false);
   const [messages, setMessages] = React.useState(() => [{ id: 0, role: 'assistant', welcome: true }]);
@@ -2314,6 +2325,114 @@ function TodoPanel() {
                       },
                     },
                     h('span', { className: 'ttl-pref-knob', 'aria-hidden': 'true' })
+                  )
+                ),
+                // 十八期：对话提取。开关默认关；模型行必须把「当前会用哪个模型」
+                // 显示出来 —— 用户有权知道这一行会拿哪个模型去花钱。
+                h(
+                  'div',
+                  { className: 'ttl-extract-block' },
+                  h(
+                    'div',
+                    { className: 'ttl-extract-head' },
+                    h('span', { className: 'ttl-extract-title' }, t('extract.title')),
+                    h('span', { className: 'ttl-extract-desc' }, t('extract.desc'))
+                  ),
+                  h(
+                    'div',
+                    { className: 'ttl-pref-row' },
+                    h(
+                      'div',
+                      { className: 'ttl-pref-text' },
+                      h('div', { className: 'ttl-pref-title' }, t('extract.autoTitle')),
+                      h('div', { className: 'ttl-pref-desc' }, t('extract.autoDesc')),
+                      extractState !== null && extractState.status === 'ready' && extractState.available !== true
+                        ? h(
+                            'div',
+                            { className: 'ttl-pref-error', role: 'alert' },
+                            t('extract.unavailable')
+                          )
+                        : null
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'ttl-pref-switch',
+                        role: 'switch',
+                        'aria-checked': quickPref !== null && quickPref.extractAuto ? 'true' : 'false',
+                        'aria-label': t('extract.autoTitle'),
+                        'aria-busy': quickPref !== null && quickPref.extractBusy ? 'true' : 'false',
+                        'data-checked': quickPref !== null && quickPref.extractAuto ? 'true' : 'false',
+                        disabled:
+                          quickPref === null ||
+                          quickPref.status === 'loading' ||
+                          quickPref.extractBusy ||
+                          extractState === null ||
+                          extractState.available !== true,
+                        onClick: () => {
+                          if (quickPreference === null || quickPref === null) return;
+                          void quickPreference.setExtractAuto(!quickPref.extractAuto);
+                        },
+                      },
+                      h('span', { className: 'ttl-pref-knob', 'aria-hidden': 'true' })
+                    )
+                  ),
+                  h(
+                    'div',
+                    { className: 'ttl-extract-model' },
+                    h('span', { className: 'ttl-extract-model-label' }, t('extract.modelLabel')),
+                    extractState === null || extractState.status === 'loading'
+                      ? h('span', { className: 'ttl-extract-model-value', 'data-tone': 'muted' }, t('extract.modelBusy'))
+                      : extractState.available === true
+                        ? h(
+                            'span',
+                            { className: 'ttl-extract-model-value', 'data-tone': 'active' },
+                            t(extractState.source === 'setting' ? 'extract.modelPinned' : 'extract.modelCurrent', {
+                              model: `${extractState.provider}/${extractState.model}`,
+                            })
+                          )
+                        : h(
+                            'span',
+                            { className: 'ttl-extract-model-value', 'data-tone': 'error' },
+                            t('extract.modelUnknown', { message: extractState.message || extractState.error })
+                          )
+                  ),
+                  h(
+                    'div',
+                    { className: 'ttl-extract-actions' },
+                    // 用量：这一行回答「花了多少钱」。本次与累计并列显示，
+                    // 未知（provider 没上报 / 没有用量存储）显示为未知而不是 0。
+                    h(
+                      'div',
+                      { className: 'ttl-extract-usage' },
+                      h('span', { className: 'ttl-extract-usage-label' }, t('extract.usageLabel')),
+                      h(
+                        'span',
+                        { className: 'ttl-extract-usage-value' },
+                        extractUsageText(extractState)
+                      ),
+                      extractState !== null &&
+                        extractState.usageTotal !== null &&
+                        extractState.usageTotal.runs > 0 &&
+                        quickPreference !== null
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'ttl-extract-usage-reset',
+                              title: t('extract.usageResetHint'),
+                              onClick: () => {
+                                void quickPreference.resetUsage();
+                              },
+                            },
+                            t('extract.usageReset')
+                          )
+                        : null
+                    ),
+                    // 「现在提取一次」需要当前会话 id，而面板是 root 作用域、拿不到会话；
+                    // 所以这里给的是指路文案，真正的按钮在对话里的「待办」卡片上。
+                    h('span', { className: 'ttl-extract-note' }, t('extract.needSession'))
                   )
                 )
               )

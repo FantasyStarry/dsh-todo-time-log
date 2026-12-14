@@ -1300,3 +1300,130 @@ node .tools/quick-preview/probe-settings.mjs settings-quick-entry 996 700   # �
 **PASS（逻辑 / 契约 / 渲染）**：入口从宿主设置页搬回面板后，开关的读、写、fail-open、写失败不翻转、防连点、Esc 收起、首屏未挂与恢复都仍是**真实挂载/卸载**验证过的；Host 偏好层一行未动且重跑一遍仍全绿；设置卡与面板其它卡片同宽、同圆角、同边框，36×20 开关右对齐。本轮无新增缺陷。
 
 **真机需重启插件 + 刷新页面后人工确认**：面板页头「设置」按钮的位置与展开动画、开关手感与焦点环、以及关掉后回到聊天界面时主输入框下方的「待办」胶囊确实不再出现。
+
+---
+
+## 29. 二十一期：适配 DSH 0.2.3-alpha.2
+
+**背景**：用户在运行中的 Desktop（`@deepseek-ai/dsh` **0.2.3-alpha.2**，profile `desktop`）里看到插件被禁用：`plugin_manager` 的 `dsh-todo-time-log` 记录带 `error.code = incompatible-version`、`requirements = { "engines.dsh": ">=0.2.0-rc.2 <0.2.3-0" }`、`rows: []`，面板、`/todo` 命令与 `todo_time_log` 工具全部消失。
+
+### 29.1 破坏面定位（读 0.2.2-rc.5 → 0.2.3-alpha.2 源码，非猜测）
+
+先按 `docs/upgrade-guide/` 逐条比对（0.2.3 只发布了 `node-24-22-3` 一条指南），再用 git 定位真正落在 0.2.3 里的破坏点：
+
+| # | 变更 | 证据 | 对本插件的影响 |
+| --- | --- | --- | --- |
+| 1 | `engines.dsh` 上界 `<0.2.3-0` 排除 0.2.3 预发布 | `packages/boot/app-boot/src/plugin-compatibility.ts:52` 用 `semver.satisfies(..., { includePrerelease: true })`；`0.2.3-alpha.2 > 0.2.3-0`，故被排除 | **致命**：整个 bundle 不加载 |
+| 2 | `connection.requestRejection()` / `ConnectionRequestRejection` / `ConnectionAdmission` 被删除，改为 `connection.admit()` 返回 `PeerAdmission` | 提交 `71753fdf91`（*refactor(connection): add connection auth provider for remote connection #8266*）；`git merge-base --is-ancestor` 证实它**不在** 0.2.2-rc.2…rc.5，**只在** 0.2.3-alpha.1 / alpha.2 | **致命（第二层）**：即使版本放行，`apply()` 的 `authorize` 也会因 `requestRejection` 不存在而恒返回 `403`，所有 HTTP 路由 403 |
+| 3 | `webServer.register()` 新增 `auth: 'anonymous' \| 'required' \| 'deny'`（默认 `required`），handler 签名变 `(req, res, peer?)`，未认证请求在到达 handler 前由宿主答 401/403/503 | `packages/host/webserver/src/index.ts:117-125`（`WebRoute`）、`:635-643`（准入后 `responder.handler(req, res, admission.peer)`）、`:780-794`（`authPolicy` / `authorize`） | 需要声明 `auth`，并按「已准入 Peer」跳过二次自检 |
+
+其余逐项核对**无破坏**（均为 0.2.2 → 0.2.3 未变或仍兼容）：
+
+- `ctx.inject/effect/on/logger`（`vendor/cordis/src/registry.ts:300`、`fiber.ts:446`）；
+- `tools.register(ToolDefinition)` 仍要求 `output: { schema, render }` 且走 `assertSupportedJsonSchema`（`packages/core/tools/src/index.ts:128-136`）——本插件的 `output.schema` 用真实 DSH 校验通过；
+- `commands.register({ name, description, input, handler })`，`rawInput`/`attachments`/`{kind:'success'|'error',text}` 契约不变（`packages/interaction/commands/src/index.ts:41-78`）；
+- `ctx.on('session/event', (session, event))` 事件签名不变；
+- `llm.stream(options)`、`agentDefaultModel.currentSelection()`、`sessions.get/eventAt/header`、`sessionQuery.readSession()`、`workspaceRegistry.list()`、`fs.resolve/listDir` 签名不变。
+
+### 29.2 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `package.json` | `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]`：`>=0.2.0-rc.2 <0.2.3-0` → **`>=0.2.0-rc.2 <0.2.4-0`**。下界不变（0.2.0–0.2.2 仍可用，`authorize` 保留了 `requestRejection()` 分支），上界抬到 `<0.2.4-0`，同时纳入 `0.2.3-alpha.*`、`0.2.3` 与 `0.2.3-rc.*` |
+| `lib/index.js`（路由注册） | `webServer.register` 增加 `auth: 'required'` |
+| `lib/index.js`（handler） | 签名改为 `(req, res, peer)`；**只在 `peer === undefined` 时才走本地的 `authorize` 自检**（见 29.3 的取舍理由） |
+| `lib/index.js`（`apply()`） | `authorize` 双分支：有 `requestRejection()` 用它（0.2.0–0.2.2），否则用 `admit({ headers, method, url, socket })` 并把 `admission.rejection` 映射成状态码（0.2.3+ 的非载体调用路径）；两者都没有才拒 403 |
+| `test/http.test.mjs` | 新增「载体已准入 → 跳过旧 `authorize` gate」2 条断言：用 `createHttpHandler(store, { authorize: () => 403 })` 但调用时传第三个 `peer` 参数，断言 `GET /health` **200** 且读到真实 store |
+| `docs/architecture.md` | §3.2 的 Host 入口代码片段、测试用例数（77 → 109）同步 |
+| `README.md` | 安装要求、兼容性表、已实测版本 |
+
+### 29.3 为什么 handler 仍保留 `authorize` 分支
+
+0.2.3 的载体已经把准入做在 `webServer` 里，此时再调一次 `connection.admit()` 属于重复验证：`admit()` 会重新走一遍凭据校验，而 handler 里拿不到已准入 Peer 的原文凭据上下文，重复调用既无意义也可能对已消费的凭据返回拒绝。因此判断依据是**「载体有没有把 Peer 交给我」**：
+
+- 有 `peer` → 载体已裁决，跳过本地自检（这正是 0.2.3 的正常路径，也是本次修掉的 403 根因）；
+- 无 `peer` → 载体不做按路由准入（0.2.0–0.2.2），退回本地 `authorize`，行为与旧版完全一致。
+
+这样同一份代码在 0.2.0 与 0.2.3 上都是「认证先于数据访问」，且没有把保护放宽成「谁都能进」。
+
+### 29.4 验证
+
+| 层 | 证据 | 结果 |
+| --- | --- | --- |
+| 版本门禁 | 真实 semver 判定矩阵（`includePrerelease: true`）：`0.2.0-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.2.2-rc.5 / 0.2.3-alpha.1 / 0.2.3-alpha.2 / 0.2.3` 全部 `true`；`0.3.0-0 / 0.3.0` 为 `false` | PASS |
+| 真实工具管线 | `.tools/probe-023.mjs` 用**运行中 0.2.3-alpha.2 的 `@deepseek-ai/dsh-tools`** 跑插件真实 `createTodoTool()`：`assertSupportedJsonSchema(output.schema)` 通过、`projectToolSchema` 保留 `required: ["action"]` 与 11 项 action 枚举、lossless JSON → **10/10** | PASS |
+| 门禁 | `npm run verify`（check 10 个 lib 文件 + lint + typecheck + build **387,843 B / 10,103 行** + **776** 用例 + audit **49 项**） | PASS |
+| 真机版本门禁解除 | `plugin_manager list_bundles` 中 `dsh-todo-time-log` 的 `error` 字段消失、`rows` 由 `[]` 变为含 `dsh-todo-time-log` 行；`set_bundle` → `application: "applied"` | PASS |
+| 真机 Host 加载 | `cordis_inspect` host `Config.listConfigs{name:'dsh-todo-time-log'}` → `status: "absent"`（= 运行中且未声明原生 Config schema，不是「未加载」）；`Tool.listTools` 出现 `todo_time_log` | PASS |
+| 真机 Client 加载 | `cordis_inspect` client `Slots.listSubTree{root:'main'}` → occupants 含 `key: "dsh-todo-time-log", active: true` | PASS |
+| 真机 HTTP 准入 | 无登录 cookie 的 `GET /api/dsh-todo-time-log/health` → **401 `unauthorized`**（由宿主载体在 handler 之前答复，符合 0.2.3 的新准入语义；旧版这里也是 401） | PASS |
+
+### 29.5 盲区与 NOT VERIFIED
+
+- **带 cookie 的真机正例**：本轮无浏览器控制能力，未能带上登录 cookie 走一遍 200 全链路；「已准入 Peer 跳过自检」的正向路径由 `test/http.test.mjs` 的新用例覆盖（真实 Node HTTP server + 真实 handler + 传入 Peer）。
+- **0.2.0–0.2.2 回归**：`authorize` 的旧分支保留但未在旧版本上重跑端到端；代码路径未改语义（`requestRejection()` 分支逐字保留）。
+- **浏览器像素级 UI**：Client 半代码未改动，槽位与主题 token 均与 0.2.2 一致，未重新出图。
+
+### 29.6 结论
+
+**PASS（契约 + 真机加载 + 门禁）**：0.2.3-alpha.2 上的两个致命点（版本上界、`requestRejection` 移除）都已闭环；插件在运行中的 Desktop 上重新加载，工具、面板槽位、路由准入全部到位。改动集中在版本声明与路由准入，Client 半零改动。
+
+---
+
+## 30. 二十二期：适配 DSH 0.3.0-rc.1
+
+**背景**：用户升级到 Desktop `@deepseek-ai/dsh` **0.3.0-rc.1**，要求"适配完直接发版本"。上一轮的 `engines.dsh` 上界是 `<0.2.4-0`，按预发布语义不覆盖 0.3.0-rc.1。
+
+### 30.1 破坏面定位（读 0.3.0-rc.1 源码与升级指南，非猜测）
+
+先按 `docs/upgrade-guide/` 读完 `v0.2.3-alpha.2` → `v0.3.0-alpha.1` 的各条指南（上一轮已验证到 `0.2.3-alpha.2`），再用运行中安装包的 `src/` 逐面核对本插件真正用到的接口：
+
+| 用到的面 | 本插件位置 | 0.3.0-rc.1 现状 | 结论 |
+| --- | --- | --- | --- |
+| `engines.dsh` 判定 | `package.json` | `dsh-app-boot/src/plugin-compatibility.ts:52` 为 `semver.satisfies(version, range, { includePrerelease: true })`；`0.3.0-rc.1 > 0.2.4-0`，被旧上界排除 | **致命**：整个 bundle 不加载 |
+| `webServer.register({ kind, path, auth, handler })` | `lib/index.js:2364-2419` | `dsh-host-webserver/src/index.ts:117-124` 的 `WebRoute` 仍含 `auth` 与 `handler(req,res,peer?)`；`:643` 把 `admission.peer` 作第三参传入 | 无需改 |
+| `tools.register(tool)` | `lib/index.js:2422` | `dsh-tools` 仍是单参注册，`output{schema,render}` 契约不变 | 无需改 |
+| `commands.register({ name, input, handler })` | `lib/index.js:2426` | `dsh-commands` 契约不变（`input:{hint,attachments}`、`rawInput`） | 无需改 |
+| `ctx.on('session/event')` + `turn/end` | `lib/index.js:2333-2362` | 监听签名仍 `(session,event)`，`event.data.reason.kind` 仍在 | 无需改 |
+| `ctx.slots.register/inject` 与四个槽位 | `src/client/app.js:26,36`、`src/client/quick.js:783,792` | `main` 仍是 keyed（要求 `key`），`sidebar.panellist` / `conversation.composer.dock` / `conversation.input.overlay` 仍是 list（要求 `id`）；`docs/subsystems/slots.zh.md` 层级里四个槽位都在 | 无需改 |
+| `llm.stream` / `agentDefaultModel.currentSelection()` | `lib/index.js:225,312` | 两个服务与请求字段（`provider/model/system/messages/maxTokens/temperature`）都还在 | 无需改 |
+| `sessions.get` / `sessionQuery.readSession` | `lib/index.js:261,269` | `SessionStore.get/snapshotEvents`、`sessionQuery.readSession(id)` 都在 | 无需改 |
+| `inputTriggers.registerSource` | `src/client/sources.js:183` | `InputTriggerService.registerSource` 仍在 | 无需改（见 30.4 的行为变化） |
+
+指南里 `sessionActivities` → `sessionPanelActivities` 改名、`conversation.session.panel.indicator` 移除、`ToolExecutionInput.parent` 变对象、`ctx.sessionData` / 投影 API 重构、`@deepseek-ai/dsh-client-ui-rewind` 移除、React 19 运行时等条目，本插件**一处都没用到**（`lib/index.js` 无 `ctx.emit(`、`sessionData`、`approval`、`.parent`；`src/` 无 `sessionActivities`/`indicator`/`settings.general` 槽位；客户端只 `require('react')`，不用 React 18 专属 API）。逐条核对无需改动。
+
+### 30.2 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `package.json` | `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]`：`>=0.2.0-rc.2 <0.2.4-0` → **`>=0.2.0-rc.2 <0.4.0-0`**。`<0.4.0-0` 排除 0.4 的预发布，同时纳入 `0.3.0-alpha.*` / `0.3.0-rc.*` / `0.3.0`；下界不动，0.2.x 仍然可用（路由 `authorize` 的双分支在 §29.3 保留） |
+| `README.md` | 安装要求、兼容性表、DSH 徽章：改为 `<0.4.0-0`，标注 `0.2.2-rc.1 / 0.2.3-alpha.2 / 0.3.0-rc.1` 已实测 |
+| `docs/verification.md` + `docs/verification-log.md` | 本节的适配证据 |
+
+代码零改动：Client 半与 Host 半的行为代码一行未动，`npm run verify` 与真机渲染都是同一份产物。
+
+### 30.3 验证
+
+| 层 | 证据 | 结果 |
+| --- | --- | --- |
+| 版本门禁 | 真实 semver 矩阵（`includePrerelease: true`）：`0.2.0-rc.2 / 0.2.2-rc.1 / 0.2.3-alpha.2 / 0.3.0-alpha.1 / 0.3.0-rc.1` 全部 `true`，`0.4.0-0 / 0.4.0-alpha.1` 为 `false` | PASS |
+| 门禁 | `npm run verify`（check 10 个 lib 文件 + lint + typecheck + build + **775** 用例 + audit **49** 项：i18n 400 键/语言、30 token、335 类名） | PASS |
+| 真机安装 | 运行中 Desktop（`@deepseek-ai/dsh` 0.3.0-rc.1，profile `desktop`）：`plugin_manager install_bundle target=D:\code\dsh-todo-time-log` → `application: "applied"`，`bundle.version 0.8.1`，pnpm `link:D:/code/dsh-todo-time-log` 成功 | PASS |
+| 真机 Host 加载 | `cordis_inspect` host `Config.listConfigs{name:'dsh-todo-time-log'}` → 出现 `include:dsh-todo-time-log`，`status: "absent"`（运行中、未声明原生 Config）；`Tool.listTools` 含 `todo_time_log` | PASS |
+| 真机 Client 加载 | `cordis_inspect` client `Slots.listSubTree`：`main` occupant `key: "dsh-todo-time-log", active: true`；`sidebar.panellist` occupant `id: "dsh-todo-time-log", order: 30, active: true`；`conversation.composer.dock` occupant `id: "dsh-todo-time-log", order: 40, active: true` | PASS |
+| 真机渲染 | 直接操作运行中的窗口（截图）：① 点侧栏「待办时间日志」→ 面板正常渲染（页头、五视图切换、筛选计数、空态"还没有待办"）；② 点页头「设置」→ 设置卡渲染，**使用模型显示 `当前默认模型：opencode-go/deepseek-v4.1-flash`**（`agentDefaultModel.currentSelection()` 在 0.3 上仍正确），累计消耗读 `todos.extract-usage.json`（累计 2 次 / 3782 tokens）；③ 进入会话 → 主输入框下方「待办」胶囊在 dock 内渲染 | PASS |
+
+### 30.4 盲区与 NOT VERIFIED
+
+- **带 cookie 的 HTTP 200 全链路**：本轮仍未伪造登录 cookie；`auth: 'required'` 的准入语义与 0.2.3 一致（源码逐行核对），正向路径由 `test/http.test.mjs` 的 Peer 用例覆盖。
+- **真实的模型提取请求**：没有为了验证而花掉一次完整上下文请求；`/extract` 的模型解析（默认模型）已在设置卡上真机显示，请求链路由 `test/host-extract.test.mjs` 用假 `llm` 覆盖。
+- **`inputTriggers` 候选第一参的行为变化**：0.3 传给 `registerSource` 的 candidates 第一参是 `{ sessionId }` 投影而不是 session 对象，`src/client/sources.js:11` 的 `session.cwd` 分支由此变成死代码，实际走 `:15-23` 的 `sessions.list → byId[id].cwd` 兜底（该字段仍在）。`@` 分类候选仍可用，但本轮未在真机上逐项点选验证。
+- **0.2.0–0.2.2 回归**：没有旧版本实例可跑；这段代码路径在 §29 之后一字未改。
+
+### 30.5 附带发现：本机待办数据文件缺失（与本次适配无关）
+
+真机面板显示"还没有待办"。核查 `~/.dsh/todo-time-log/`：`todos.json` **不存在**，只剩 `todos.json.backup-before-v6-20261118-164524`（11-18，28 条备份态）与 `todos.json.corrupt-version-6-1796174869468`（11-21 13:18 归档，29 条）。把后者复制到临时目录用当前 `lib/store.js` 加载：**29 条全部载入、`notices` 为空**，说明它按现在的校验规则并不算损坏（当时是被更早的开发版本归档的）。数据未丢，只是不在主文件名上；是否恢复由用户决定，本次未改动任何用户数据文件。
+
+### 30.6 结论
+
+**PASS（契约 + 真机加载 + 真机渲染 + 门禁）**：0.3.0-rc.1 的破坏点只有版本上界一条，`engines.dsh` 抬到 `<0.4.0-0` 后插件在运行中的 Desktop 上完整加载并渲染；Host 与 Client 行为代码零改动。

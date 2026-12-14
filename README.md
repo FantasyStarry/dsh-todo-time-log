@@ -9,7 +9,7 @@
   <a href="https://www.npmjs.com/package/dsh-todo-time-log"><img alt="npm downloads" src="https://img.shields.io/npm/dm/dsh-todo-time-log?color=4f46e5"></a>
   <a href="https://github.com/FantasyStarry/dsh-todo-time-log/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/FantasyStarry/dsh-todo-time-log/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/FantasyStarry/dsh-todo-time-log/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-  <img alt="DSH" src="https://img.shields.io/badge/DSH-0.2.x-4f46e5.svg">
+<img alt="DSH" src="https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.1-4f46e5.svg">
   <img alt="node" src="https://img.shields.io/badge/node-%E2%89%A5%2020-3c873a.svg">
 </p>
 
@@ -151,6 +151,18 @@
 
 ---
 
+### ⑥ 从对话里补账
+
+<p align="center"><img src="https://github.com/FantasyStarry/dsh-todo-time-log/raw/main/docs/images/settings-quick-entry.png" alt="待办面板页头 → 设置：快速入口与对话提取" width="100%"></p>
+
+1. 打开**待办面板页头 → 设置**，第二段就是「从对话提取待办」。开关默认**关**，旁边写清楚它是「每轮一次完整上下文请求」。
+2. **使用模型**一行会把当前会用哪个模型写成 `provider/model` 显示出来：没指定时是「当前默认模型：…」，指定后是「已指定模型：…」；拿不到就显示原因而不是随便挑一个。
+3. 回到对话，点开输入框下方的「待办」胶囊，最底下是**「立即从本会话提取一次」** —— 卡片在会话里，所以只有这里拿得到当前会话。
+4. 提取出的条目和手工记录**完全一样**：有创建时间、有（或没有）完成时间，直接进四视图与回顾。判定不了结束时间的会留成未完成，判定不了开始时间的不提取。
+
+> 口径：结束时间只有「完成时间」一种，没有截止日期；用时是**跨度**不是工时。这些取舍都写在[十八期契约](docs/design/round18-chat-extract.md)里。
+
+
 ## 特性一览
 
 | 能力 | 说明 |
@@ -164,6 +176,7 @@
 | 📐 搁置（不是删除） | 暂时放下但不删：「⋯」→「搁置」，该条不进完成统计、不进四视图，只在表格的「搁置」筛选里；可一键「取回」，也可直接勾掉完成。**不做红色逾期** —— 放下不是欠债 |
 | 🎯 预计用时 | 新建 / 行内编辑可选 15 分钟–半天或自定义；完成时间列给第三行「预计 2 小时 · 超出 8%」，只在填了预计且已完成时才算偏差，不假装精确 |
 | 📈 回顾视图 | 近 7 天 / 近 30 天 / 全部：完成条数、总跨度、平均跨度、预估对照（平均偏差），按分类 / 类型的跨度排行，以及「放得最久的」5 条（中性文案，不催不罚） |
+| 🗣 从对话提取 | 把账本推到对话起点：从当前会话读出「做过什么」与「什么时候结束」，以真实消息时刻写成待办。**默认只在你点「从本会话提取一次」时跑**；打开自动开关后每轮后台跑一次（每轮一次完整上下文请求，token 花费明显）。用哪个模型会在设置卡里显示出来，默认跟随当前默认模型 |
 | 📎 `@工作区文件` | 把待办关联到代码文件；只给文件、不给分类时，自动取文件所在目录作为分类 |
 | ✍️ 五种录入 | 面板表单、对话式一句话（`新任务 写周报 #工作`）、`/todo` 斜杠命令、智能体工具 `todo_time_log`、主输入框下方胶囊里一行输入 |
 | 🤖 智能体工具 | 智能体可 `list / get / create / complete / uncomplete / update / delete / health`，与 UI 共用同一实现 |
@@ -177,7 +190,7 @@
 
 ## 安装
 
-**要求**：DeepSeek Harness `>= 0.2.0-rc.2 < 0.2.3-0`（`engines.dsh` 声明，已在 **0.2.2-rc.1** 真机验证），Node.js ≥ 20。
+**要求**：DeepSeek Harness `>= 0.2.0-rc.2 < 0.4.0-0`（`engines.dsh` 声明，已在 **0.2.2-rc.1 / 0.2.3-alpha.2 / 0.3.0-rc.1** 真机验证），Node.js ≥ 20。
 
 ### 方式一：插件管理器
 
@@ -272,6 +285,8 @@ curl -s http://127.0.0.1:<port>/api/dsh-todo-time-log/health
 
 HTTP 接口与智能体工具共用同一个业务实现（`executeTodoAction`），因此不存在「UI 能做的工具做不到」的情况；接口经宿主认证，未登录返回 401、跨站/不可信来源返回 403。
 
+对话提取另有两条例 UI 专用路由（不注册到工具）：`POST /extract { sessionId }` 手动提取一次，`POST /extract/state` 只读探测「现在能不能提取、会用哪个模型」。两者的错误码见[架构文档](docs/architecture.md#对话提取十八期)。
+
 ### 导入 / 导出
 
 面板右上角「数据」打开对话框：
@@ -292,7 +307,7 @@ HTTP 接口与智能体工具共用同一个业务实现（`executeTodoAction`�
 
 ## 数据与安全
 
-- **本地优先**：数据只存在本地 JSON 文件，不联网、不上传、不触发模型调用。
+- **本地优先**：数据只存在本地 JSON 文件，不联网、不上传。**默认不调用模型**；只有你用「从对话提取待办」时才会请求一次（手动按钮一次、自动开关打开后每轮一次），提取走的是宿主自己的模型服务与凭据，本插件不接触任何凭据、也不发往第三方。
 - **写入可靠**：临时文件 + rename 原子替换；全部写操作串行化；跨进程写入用文件锁 + mtime 合并，避免多窗口互相覆盖。
 - **损坏自愈**：JSON 损坏 / 结构异常 / 版本不支持会分别归档备份，然后重建空列表并给出提示；修复与异常提示只投递一次，不刷屏。
 - **导入可回退**：导入 / 覆盖前自动写入 `<dataFile>.bak-<时间戳>` 备份；撤销只允许恢复同目录下本插件生成的 `.bak-*` 文件，路径穿越与任意文件读取都会被拒绝。
@@ -304,7 +319,7 @@ HTTP 接口与智能体工具共用同一个业务实现（`executeTodoAction`�
 | 项 | 值 |
 | --- | --- |
 | 插件 ID / 包名 | `dsh-todo-time-log`（dsh 不加命名空间前缀，与官方插件一致；短别名 `todo-time-log` / `ttl`） |
-| DSH | `>=0.2.0-rc.2 <0.2.3-0`（已实测 0.2.2-rc.1） |
+| DSH | `>=0.2.0-rc.2 <0.4.0-0`（已实测 0.2.2-rc.1、0.2.3-alpha.2、0.3.0-rc.1） |
 | Node.js | ≥ 20 |
 | 数据版本 | `version: 6`（v1–v5 自动迁移） |
 | HTTP 接口 | `POST /api/dsh-todo-time-log/*`（经宿主认证：无登录态 401、跨站/不可信来源 403） |
@@ -336,6 +351,7 @@ npm run verify     # check + lint + typecheck + build + test + audit（发布前
 | [`docs/verification-log.md`](https://github.com/FantasyStarry/dsh-todo-time-log/blob/main/docs/verification-log.md) | 本机分阶段验证记录（含九期 DSH 0.2.2 兼容性证据） |
 | [`docs/publishing.md`](https://github.com/FantasyStarry/dsh-todo-time-log/blob/main/docs/publishing.md) | npm 发布流程、OIDC 可信发布、排错 |
 | [`docs/preview/`](https://github.com/FantasyStarry/dsh-todo-time-log/blob/main/docs/preview/README.md) | 更多渲染预览（空态 / 骨架屏 / 错误态 / 各种看板状态） |
+| [`docs/design/round18-chat-extract.md`](https://github.com/FantasyStarry/dsh-todo-time-log/blob/main/docs/design/round18-chat-extract.md) | 十八期契约：从对话提取待办的口径（完成时间而非截止日期）、开关与成本、去重与上限、模型展示 |
 
 ## License
 

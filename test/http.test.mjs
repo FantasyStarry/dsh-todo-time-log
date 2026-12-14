@@ -449,6 +449,32 @@ try {
     check('admitted caller -> 200', response.status === 200, response.status);
   });
 
+  // ---- carrier-owned admission (DSH 0.2.3+) ----
+  // From 0.2.3 the WebServer route declares `auth: 'required'`, resolves the
+  // Peer itself, and answers 401/403/503 before the handler runs. It then
+  // calls the handler as `(req, res, peer)`. Re-running `authorize` in that
+  // case would reject every already-admitted request, because 0.2.3 removed
+  // `connection.requestRejection()`.
+  {
+    const peer = Object.freeze({ principal: { kind: 'owner' } });
+    const carrier = http.createServer((req, res) => {
+      // Stand-in for WebServer: admit, then dispatch with the Peer.
+      void createHttpHandler(store, {
+        authorize: () => 403,
+      })(req, res, peer);
+    });
+    await new Promise((resolve) => carrier.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${carrier.address().port}${ROUTE_PREFIX}`;
+    try {
+      const response = await fetch(`${base}/health`);
+      const body = await response.json();
+      check('admitted peer skips the stale authorize gate', response.status === 200, response.status);
+      check('admitted peer reads the real store', body.ok === true, body);
+    } finally {
+      await new Promise((resolve) => carrier.close(resolve));
+    }
+  }
+
   // Rejected requests must not have written anything.
   const untouched = new TodoStore({ dataFile: path.join(dir, 'todos.json') });
   await untouched.load();
