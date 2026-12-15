@@ -73,6 +73,13 @@ function TodoPanel() {
     quickPreference === null ? EMPTY_SNAPSHOT : quickPreference.getSnapshot,
     quickPreference === null ? EMPTY_SNAPSHOT : quickPreference.getSnapshot
   );
+  // 当前宿主把入口挂在右侧栏「开始」页时用开始页的文案；旧宿主回落 composer 胶囊文案。
+  const quickPrefTitleKey = quickPref !== null && quickPref.placement === 'sidebar'
+    ? 'pref.quickSidebarTitle'
+    : 'pref.quickTitle';
+  const quickPrefDescKey = quickPref !== null && quickPref.placement === 'sidebar'
+    ? 'pref.quickSidebarDesc'
+    : 'pref.quickDesc';
   // 提取能力探测（哪条模型、能不能用）是独立快照：模型可能被宿主改过，
   // 所以每次打开设置卡都重新问一次，而不是复用首屏结果。
   const extractState = React.useSyncExternalStore(
@@ -2288,8 +2295,8 @@ function TodoPanel() {
                   h(
                     'div',
                     { className: 'ttl-pref-text' },
-                    h('div', { className: 'ttl-pref-title' }, t('pref.quickTitle')),
-                    h('div', { className: 'ttl-pref-desc' }, t('pref.quickDesc')),
+                    h('div', { className: 'ttl-pref-title' }, t(quickPrefTitleKey)),
+                    h('div', { className: 'ttl-pref-desc' }, t(quickPrefDescKey)),
                     quickPref !== null && quickPref.readError !== ''
                       ? h(
                           'div',
@@ -2312,7 +2319,7 @@ function TodoPanel() {
                       className: 'ttl-pref-switch',
                       role: 'switch',
                       'aria-checked': quickPref !== null && quickPref.enabled ? 'true' : 'false',
-                      'aria-label': t('pref.quickTitle'),
+                      'aria-label': t(quickPrefTitleKey),
                       'aria-busy': quickPref !== null && quickPref.busy ? 'true' : 'false',
                       'data-checked': quickPref !== null && quickPref.enabled ? 'true' : 'false',
                       disabled:

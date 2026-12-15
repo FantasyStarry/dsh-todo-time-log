@@ -16,9 +16,10 @@ dsh-todo-time-log/
 │   └── en.json             # 显示名与描述（英文）
 ├── src/client/             # ★ Client 半源码（ES 模块，npm run build 用 esbuild 打包）
 │   ├── index.js            # 入口：window.__ModuleLoader__.load({ id, factory })
-│   ├── app.js              # 模块对象：main / sidebar 槽位、快速入口偏好单例与 @ 来源注册
+│   ├── app.js              # 模块对象：main / sidebar 槽位、快速入口偏好单例、侧栏 / 旧胶囊的宿主分流与 @ 来源注册
 │   ├── panel.js            # 面板主体：状态 / 请求 / 交互（不含四个视图实现），页头「设置」卡也在这里
-│   ├── quick.js            # 主输入框旁的快速入口：胶囊（composer.dock）+ 清单卡片（input.overlay），可 mount / unmount
+│   ├── sidebar.js          # 右侧栏「开始」页的待办卡片 + sidebar.right.pane.tab 待办标签页（新宿主主路径）
+│   ├── quick.js            # 旧宿主回退：输入框旁的胶囊（composer.dock）+ 清单卡片（input.overlay），可 mount / unmount
 │   ├── prefs.js            # 快速入口偏好控制器（读 / 写 / 应用）+ 模块级单例；不含 UI（开关在面板设置卡里）
 │   ├── views/              # table / board / gantt / calendar / insights 五视图
 │   ├── widgets.js          # 小组件 / 图标 / 对话录入等
@@ -26,6 +27,7 @@ dsh-todo-time-log/
 │   ├── helpers.js          # 时间 / 格式化 / 甘特几何等纯函数
 │   ├── i18n.js             # zh / en 文案字典
 │   ├── styles.js           # CSS（--dsw-alias-* 主题 token）
+│   ├── theme.js            # dsh-claude-style 启用时的展示适配（只写 body[data-dsh-claude-style] 作用域的 CSS）
 │   ├── transfer.js         # 导入 / 导出对话框 + 文件读取 / 下载辅助
 │   ├── sources.js          # /todo 输入触发来源（@ 菜单）
 │   └── runtime.js          # React 注入层（factory 里 setReact）
@@ -53,7 +55,9 @@ dsh-todo-time-log/
 │   ├── store-concurrency.test.mjs  # 跨进程写入：mtime 合并 + 文件锁（8 用例）
 │   ├── ui/                 # jsdom + 真实 React 渲染 lib/client.js 的验收 harness（22 用例）
 │   │   ├── panel.test.mjs  # 面板：页头 / 新建框 / 五视图 / 空态 / 错误 / 数据对话框 / 行尾菜单 / 搁置 / 预计用时 / 回顾（14 用例）
-│   │   └── quick.test.mjs  # 快速入口 + 面板设置卡：计数 / 展开 / 勾掉 + 撤销 / 快速新建 / 空态 / 错误 / Esc / 开关卸载与恢复（12 用例）
+│   │   ├── quick.test.mjs  # 旧宿主回退快速入口 + 面板设置卡：计数 / 展开 / 勾掉 + 撤销 / 快速新建 / 空态 / 错误 / Esc / 开关卸载与恢复
+│   │   ├── sidebar.test.mjs # 新宿主主路径：开始页引导定义 / 标签页注册 / 双视图 / 完成撤销 / 新建撤销 / 错误重试 / mount 幂等（6 用例）
+│   │   └── theme.test.mjs  # dsh-claude-style 展示适配：属性门控 / token 兜底 / jsdom 属性开关 / 构建产物（5 用例）
 │   ├── live-utf8.py        # 对运行中实例的真实 UTF-8 往返检查（需 DSH_WEB_URL）
 │   ├── live-projects.py    # 对运行中实例的分类/迁移/筛选真实往返检查
 │   └── client-audit.mjs    # client.js 静态审计（i18n 成对/死键、require、token、五视图、快速入口两槽位 + 面板设置入口/设置卡与偏好路由）
@@ -279,11 +283,13 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register(
           { name: 'sidebar.panellist', id: 'dsh-todo-time-log', order: 30,
             label: () => '待办时间日志' }, Icon));                         // 侧边栏入口
-        const quickEntry = createQuickEntry(ctx);                        // 快速入口（可 mount / unmount）
+        // 新宿主：开始页待办卡片 + sidebar.right.pane.tab 标签页；旧宿主没有该服务时回退胶囊。
+        const quickEntry = hasTodoSidebar(ctx) ? createTodoSidebar(ctx) : createQuickEntry(ctx);
         const pref = createQuickEntryPreference(quickEntry);             // 快速入口偏好控制器
         setQuickEntryPreference(pref);                                   // 放进模块级单例，面板「设置」卡订阅它
         void pref.load();                       // 读偏好：开 → quickEntry.mount()，关 → unmount()
-        // createQuickEntry 内部再注册两个槽位（见 §3.10）：
+        // 新宿主：createTodoSidebar 内部注册 sidebarRightTabs guide + sidebar.right.pane.tab（见 §3.10）；
+        // 旧宿主：createQuickEntry 内部再注册两个槽位：
         //   conversation.composer.dock   → 「待办」胶囊（常驻）
         //   conversation.input.overlay   → 展开的清单卡片（锚在 composer 上沿之上）
       },
@@ -294,7 +300,7 @@ window.__ModuleLoader__.load({
 
 侧边栏 list 槽的 id 与 `main` keyed 槽的 key 相同，宿主据此把点击事件路由到本面板（与官方 `dsh-context` 插件一致的模式）。面板样式只用 `--dsw-alias-*` 主题 token、类名统一 `ttl-` 前缀，随宿主明暗主题切换。
 
-**快速入口的两处注册**（两处 `id` 都是 `dsh-todo-time-log`）：
+**入口的注册与分流**：`hasTodoSidebar(ctx)` 探测 `ctx.get('sidebarRightTabs')`；为真时由 `createTodoSidebar(ctx)` 走新路径（开始页 guide + `sidebar.right.pane.tab`，见 §3.10）。没有该服务的旧版宿主回退到 `createQuickEntry(ctx)`，继续注册下面两个槽位（两处 `id` 都是 `dsh-todo-time-log`）：
 
 | 槽位 | 组件 | 说明 |
 | --- | --- | --- |
@@ -399,7 +405,7 @@ UI 侧：**分类是可选的选择器，不用手打**——
    - 命令输入框由 Harness 提供，只支持「命令名补全 + 附件」，**插件无法在那里注入 `#`/`@` 补全**；因此 `/todo` 特意做成「不用补全也好用」：`#分类` 手打即可、**文件直接写工作区相对路径**（`lib/store.js`，不需要 `@`；写法含空格时用 `@"docs/My File.md"`）、多条用换行或 `；` 分隔。
    - 该命令声明了 `input.attachments`，所以在主输入框里**用 `@` 引用/附加的文件**会被接收：插件按文件名在工作区索引里解析成相对路径并记入 `files`。
    - 需要下拉选择/补全时用插件面板（分类选择器 + `#`/`@` 补全）。
-4. **主输入框下方的快速入口胶囊**（聊天时，见 §3.10）：展开清单后一行输入 + Enter，走的也是 `POST /quick-add`，`#分类` / `!优先级` / `^类型` 的解析结果与面板一致；它的输入框是纯文本（没有 `#`/`@` 补全下拉，标记需手打）。
+4. **右侧栏「开始」页的待办卡片 → 侧栏待办标签页**（聊天时，见 §3.10）：标签页顶部一行输入 + Enter，走的也是 `POST /quick-add`，`#分类` / `!优先级` / `^类型` 的解析结果与面板一致；它的输入框是纯文本（没有 `#`/`@` 补全下拉，标记需手打）。旧版宿主没有右侧栏服务时，回退到输入框下方的快速入口胶囊。
 
 服务端兜底：即使调用方把带标记的文本直接发给 `POST /create`（例如旧版界面或工具调用），Host 也会自动解析拆分，不会把 `#分类`/`@文件`/`!优先级`/`^类型` 记进标题。分类优先级：标题里的显式标记 > 表单选择器 > （都不给时）由文件目录派生；优先级与类型同理：显式标记 > 表单选择器 > 未设置。
 
@@ -433,6 +439,7 @@ UI 侧：**分类是可选的选择器，不用手打**——
 - **时间列右对齐** + `font-variant-numeric: tabular-nums`；表格行高 44px、表头 36px。
 - **圆角同心**：新建卡片外层 16 = 内层 8 + 内边距 8；数据卡片 12，控件 8，分段轨道 8 / 分段 6（8 = 6 + 2）。
 - **全部颜色走 token**：`--dsw-alias-*` + `color-mix()` 调透明度，无硬编码 hex/rgb；明暗主题都可用。
+- **dsh-claude-style 展示适配**（`src/client/theme.js`）：只用 CSS 属性选择器挂在 `body[data-dsh-claude-style]` 上（主题的 `skin.json → bodyAttr`，启用时写、禁用 / 卸载时移除）；不读 DOM、不判断安装目录，也不新增开关。启用时：页头用主题衬线字 26px / 500 / 32px；新建 / 数据 / 设置卡片改 1px 细描边，数据与设置卡去投影；主按钮与空态出口按钮变药丸形；表头 / 选中分段 / 表格分隔线 / 快速入口 chip 与浮层分别用主题的 `--dsh-claude-{table-head,chip,divider,hover-bg,card}` 等 token。主题会把宿主统计收进输入卡，dock 常常只剩本插件这一颗入口：适配把它做成 26px 药丸 chip（0.5px 描边 + chip 底 + 12px 字），并用 `[data-dsh-claude-part~="composer-dock"]:has(.ttl-quick-trigger)` 把 dock 撑到输入卡宽度，让 chip 以 `margin-left:auto` 靠右对齐到模型 / 上下文控制行，不再是一行居中的孤立文字。所有主题私有 token 都带 `var(--dsh-claude-…, var(--dsw-…))` 的宿主兜底；主题没装 / 关掉时这些规则一条也不匹配，默认样式不变。面板规则拼进 `CSS_TEXT`、旧宿主回退的快速入口规则拼进 `QUICK_CSS_TEXT`（面板未挂载也要跟随）。**新宿主的侧栏待办不走 `theme.js`**：没有皮肤专属选择器，使用宿主自己的开始页卡片、标签栏与 `--dsw-*` token，因此 Claude Style 之外的皮肤也自动适配。
 - **五态齐全**：理想 / 空（原因 + 一个出口按钮）/ 骨架屏（行高列宽对齐真实表格）/ 错误（重试）/ 窄屏（工具栏换行、表格内部横向滚动）。
 
 **完成反馈改成 toast（不改变布局高度）**：
@@ -445,7 +452,25 @@ UI 侧：**分类是可选的选择器，不用手打**——
 
 渲染预览见 [`docs/preview/`](./preview/README.md)（真实 `client.js` + 宿主主题 token 的静态渲染）。
 
-### 3.10 快速入口（主输入框旁的「待办」胶囊 + 清单）
+### 3.10 侧栏待办（右侧栏「开始」页 → 待办标签页）
+
+用户反馈旧版主输入框下方的胶囊「看皮肤脸色」：claude-style 会把输入区统计收进输入卡，dock 只剩胶囊一颗孤立的文字；换一套皮肤又要重新调。现在把**入口交给宿主自己的右侧栏「开始」页**，把**内容做成独立的右侧栏标签页**，主输入框不再挂任何待办控件。
+
+| 半 | 宿主扩展点 | 说明 |
+| --- | --- | --- |
+| 开始页卡片 | `ctx.get('sidebarRightTabs').register({ id, kind, title, guide: [...] })` | `guide` 条目 `order: 15`，位于工作区文件（10）之后、新建终端（20）之前；默认卡片由宿主 `GuideBody` 渲染（外壳 / 图标 / 圆角 / 字体 / 配色随皮肤），不注册自定义 `guide.entry` 卡片 |
+| 标签页正文 | `ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 定义 id }, SidebarBody))` | 点击卡片由宿主打开 / 聚焦 `kind` 页面；`title: () => t('quick.title')` 同时作为标签标题 |
+
+- `src/client/sidebar.js` 导出 `hasTodoSidebar(ctx)` / `createTodoSidebar(ctx)`；`app.js` 在 `hasTodoSidebar` 为真时走后者，否则回退 `createQuickEntry(ctx)`。二者接口相同（`mount` / `unmount` / `isMounted`），共用 `quickEntry` 偏好：关闭时 **guide entry 与 `sidebar.right.pane.tab` 注册一起释放**（并在 `ctx.effect` 作用域内收尾），重新打开幂等挂回。
+- 页面内的 store（`createSidebarStore`）：`/list { filter:'all' }` 同时得到进行中与已完成；状态 `view: 'pending' | 'completed'`、`todos`、`pending`、`completed`、`archived`、`busyId`、`adding`、`notice`。完成先在本地即时翻转并给撤销（`/uncomplete`），再静默拉一次真实落盘数据；快速新建走 `/quick-add`，撤销逐个 `/delete`；提取复用 `/extract { sessionId }`，`sessionId` 来自 session 作用域的槽位 props。
+- 刷新：进入标签页拉一次；可见期间 60s 静默轮询；「已进行 X」每 30s 只走本地时钟。失败保留已有列表，列表为空时显示错误与「重试」。
+- UI：`src/client/styles.js` 的 `SIDEBAR_CSS_TEXT` + `SidebarStyleSheet`（类名 `ttl-side-*`）单独一份。只用 `--dsw-*` token 与 `color-mix()`，无皮肤选择器；字号收在 12 / 13 / 20 三档，0.5px 细边框，无左彩缘；页头「打开完整面板」调 `layout.selectPanel('dsh-todo-time-log')`。进行中 / 已完成是 `role=tablist` 的两个 `role=tab`；行首是 `role=checkbox`（完成 / 取消完成）；toast `role=status|alert` + 撤销 + 关闭按钮。
+- 设置文案：`createQuickEntryPreference` 快照带 `placement: 'sidebar' | 'composer'`；侧栏模式下面板设置卡显示「开始页的待办入口」，旧宿主保持原来的胶囊文案。
+- 验证：`test/ui/sidebar.test.mjs`（6 用例）在 jsdom 里挂真实构建产物与 fake sidebarRightTabs，覆盖 guide 定义 / 顺序 15 / `sidebar.right.pane.tab` key、没有旧 composer 槽、双视图 / 计数 / 完成撤销 / 快速新建撤销 / 打开面板 / 提取 / 错误重试 / mount-unmount 幂等。真机（DSH 0.3.0-rc.1 + dsh-claude-style 0.23.2）：开始页出现「待办」卡片（位于工作区文件与新终端之间），点开是侧栏待办标签页；添加一条带分类 / 优先级 / 类型的数据、勾选完成并切到已完成视图、撤销与清理均通过，旧 composer 胶囊不再出现。
+
+#### 旧宿主回退：主输入框旁的「待办」胶囊 + 清单
+
+下面的细节只服务没有 `sidebarRightTabs` 的旧版 DSH；新宿主不会注册这两个槽位。
 
 设计基线见 [`docs/design/quick-entry.md`](./design/quick-entry.md)。它**不是第二个面板**，只做三件事 —— 看进行中、勾掉（带撤销）、记一条；编辑 / 删除 / 改分类 / 改优先级 / 类型都留在面板。
 
@@ -587,3 +612,19 @@ UI 侧：**分类是可选的选择器，不用手打**——
 **分类**：`resolveSessionProject()` 取**该会话自己**的 `header.cwd` 末级目录名，模型不参与（提示词明确禁止输出 `project`）；拿不到 `cwd` 就是未分类。第一版让模型自选分类，结果产出了用户项目列表里根本不存在的「测试 / 文档 / 前端」。
 
 **用量**：`extractStreamUsage()` 取 usage chunk（provider 可能按尝试多次上报，取最后一次）；`lib/usage.js` 累加进 `<主名>.extract-usage.json`。未知记 `null` 而不是 0，失败运行也记账，账本故障不影响提取成功。设置卡显示「本次 · 累计」并可清零。
+
+## 展示主题：dsh-claude-style 适配
+
+本插件不依赖主题插件，也没有主题检测的 JS 分支：`src/client/theme.js` 只导出两段 CSS，分别追加在 `CSS_TEXT` 与 `QUICK_CSS_TEXT` 末尾，所有选择器都以 `body[data-dsh-claude-style]` 开头。
+
+| 项 | 约定 / 取值 | 依据 |
+| --- | --- | --- |
+| 启用信号 | `body[data-dsh-claude-style]`（值是该主题的构建号，不是 `"true"`；只看属性是否存在） | dsh-claude-style 的 `skin.json → bodyAttr`；`entry.ts` 在 `own()` 里写入、`release()` 里移除，并镜像到 `<html>` |
+| 面板页头 | `.ttl-title` 用 `--dsh-claude-font-serif`，26px / 500 / 32px；`.ttl-subtitle` 上间距 +2px | 主题的衬线展示字层级（`theme/typography.css`） |
+| 卡片 | 新建 / 数据 / 设置：1px 细描边；数据与设置卡片去投影、改 16px 圆角；背景用 `--dsh-claude-card` | 主题 STYLE.md：卡片 1px 轮廓 / 16px 圆角，表头与浮层用中性 chip |
+| 按钮 | `.ttl-button-primary`、`.ttl-button-outline` 药丸形（999px），不覆盖 hover / focus / disabled | 主题的 pill CTA 约定 |
+| 表格 | 表头 `--dsh-claude-table-head`，行线 `--dsh-claude-divider`，选中分段用 `--dsh-claude-chip` / card | 主题 `tokens.css` |
+| 旧宿主快速入口 | 胶囊改成 26px 药丸 chip（0.5px 描边、`--dsh-claude-chip` 底、12px 字、14px 图标）；`:has(.ttl-quick-trigger)` 把 dock 撑成输入卡宽度，`margin-left:auto` 靠右对齐；浮层 12px 圆角、card 背景、`--dsw-alias-shadow-lv2`；标题 15px 衬线；行 6px / 输入 8px | Claude 浮层 = 12px 卡片 + 6px 行；宿主统计被主题移走时 dock 只剩本入口，不能再用透明文字按钮（会像一行孤立的标签）。新宿主的侧栏待办不在这张表里 |
+| 降级 | 所有 `--dsh-claude-*` 都有宿主 `--dsw-*` 兜底；主题没装、禁用了、或私有 token 改名都只是退回普通 DSH 样式 | `theme.test.mjs` 断言无硬编码颜色、私有 token 全带 fallback |
+
+测试在 `test/ui/theme.test.mjs`：jsdom 直接挂 / 摘属性验证「26px/500/32px 衬线标题 → 默认 20px/600」的切换、卡片圆角与描边只在属性存在时生效，并核对源样式与构建产物都带上了两段主题规则。本次在真实 DSH 桌面窗口（启用 `dsh-claude-style@0.23.2`）确认了完整链路：宿主统计移入输入卡后，dock 只剩本入口，透明文字按钮会变成一行居中的孤立「待办」；改为 26px 药丸 chip + dock 撑满 + 靠右对齐后，它贴在输入卡右下角、模型 / 上下文控制行下方。另在隔离的 DSH web profile 中验证：标题 Anthropic Serif 26px/32px、数据卡 1px 描边无投影、主按钮 999px、浮层 12px；移除 body 属性后同一页面立即回到 20px/600、8px 圆角与投影。

@@ -98,6 +98,7 @@ export function createQuickEntryPreference(entry) {
   let state = {
     status: 'loading',
     enabled: DEFAULT_ENABLED,
+    placement: entry && typeof entry.placement === 'string' ? entry.placement : 'composer',
     busy: false,
     readError: '',
     writeError: '',

@@ -1,5 +1,7 @@
 # 快速入口：主输入框旁的「待办」胶囊
 
+> **0.9.1 状态说明**：新宿主的主入口已迁到右侧栏「开始」页的「待办」卡片 → 右侧栏待办标签页（见 [architecture §3.10](../architecture.md)）。本文档保留为**没有 `sidebarRightTabs` 的旧宿主回退路径**（`conversation.composer.dock` + `conversation.input.overlay`）的设计基线与旧胶囊 / 清单的边界说明；`test/ui/quick.test.mjs` 仍在覆盖它。新主路径的实现说明见 architecture §3.10，验收见 `test/ui/sidebar.test.mjs`。
+
 > 2026-11-10。本文是十四期「随时勾掉待办」的设计基线：为什么要有第二个入口、它和面板的分工、状态与边界。与 [操作逻辑](operation-logic.md)、[动效规范](motion.md) 配套。
 
 ## 一句话

@@ -817,5 +817,5 @@ export function createQuickEntry(ctx) {
 
   const isMounted = () => disposers.length > 0;
 
-  return { mount, unmount, isMounted, Trigger: QuickTrigger, Overlay: QuickOverlay };
+  return { placement: 'composer', mount, unmount, isMounted, Trigger: QuickTrigger, Overlay: QuickOverlay };
 }

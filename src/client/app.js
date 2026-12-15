@@ -2,6 +2,7 @@
 import { createPanel } from './panel.js';
 import { createQuickEntryPreference, setQuickEntryPreference } from './prefs.js';
 import { createQuickEntry } from './quick.js';
+import { createTodoSidebar, hasTodoSidebar } from './sidebar.js';
 import { createTodoProjectSource, registerTodoProjectSource } from './sources.js';
 import { Icon } from './widgets.js';
 
@@ -44,13 +45,16 @@ export function createModule() {
           Icon
         )
       );
-      // 主输入框旁：dock 里的「待办」胶囊 + composer overlay 里的清单卡片。
-      // 只做「看进行中 / 勾掉 / 记一条」，编辑等完整操作仍在面板。
-      // 默认开；面板页头「设置」里的开关关掉后两个槽位一起卸载（偏好存在 Host）。
+      // 待办入口（默认开）：新宿主是右侧栏「开始」页的待办卡片 + 侧栏待办标签页；
+      // 旧宿主回退到主输入框下方胶囊 + composer overlay 里的清单卡片。
+      // 只做「看进行中 / 已完成 / 勾掉 / 记一条」，编辑等完整操作仍在面板。
+      // 面板页头「设置」里的开关关掉后，当前宿主对应的入口注册一起卸载（偏好存在 Host）。
       // 偏好控制器放在面板可见的模块级单例里，面板的「设置」卡直接订阅它。
       try {
-        const quickEntry = createQuickEntry(ctx);
-        const quickPreference = createQuickEntryPreference(quickEntry);
+        // 新宿主：入口在右侧栏「开始」引导页，点开是全新的「待办」侧栏标签页；
+        // 旧宿主没有 sidebarRightTabs 时回退到输入框下方的胶囊，不让功能消失。
+        const entry = hasTodoSidebar(ctx) ? createTodoSidebar(ctx) : createQuickEntry(ctx);
+        const quickPreference = createQuickEntryPreference(entry);
         setQuickEntryPreference(quickPreference);
         void quickPreference.load();
       } catch (error) {
